@@ -2905,9 +2905,9 @@ impl Render for Bar {
             self.surface_height = surface_height;
         }
 
-        // Layer-shell exclusive zones are whole logical pixels, so this only commits when the
-        // rounded height changes.
-        let reserved_space = (HEIGHT * self.bar_progress).round() as i32;
+        // Reserve space as soon as showing starts, and release it only once hiding finishes,
+        // so applications resize once per transition rather than on every animation frame.
+        let reserved_space = if self.bar.hidden() { 0 } else { HEIGHT as i32 };
         if self.reserved_space != reserved_space {
             window.set_exclusive_zone(px(reserved_space as f32));
             self.reserved_space = reserved_space;

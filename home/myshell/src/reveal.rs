@@ -1,5 +1,5 @@
-//! Showing and hiding: one eased progress value per body, which drives its slide, shape, the
-//! content's fade and scale, and (for the full bar) the reserved space.
+//! Showing and hiding: one eased progress value per body, which drives its slide, shape, and
+//! content's fade and scale.
 
 use std::time::Duration;
 use std::time::Instant;

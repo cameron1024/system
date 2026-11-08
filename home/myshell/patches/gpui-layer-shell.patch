@@ -86,7 +86,7 @@ index 469eb44..38bd4a9 100644
                      let Some(window) = get_window(&mut state, &window) else {
                          return;
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 3f2671d..ff987e6 100644
+index 3f2671d..1ba998d 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -38,7 +38,7 @@ use gpui::{
@@ -141,7 +141,30 @@ index 3f2671d..ff987e6 100644
              globals,
              outputs: HashMap::default(),
              display: None,
-@@ -1493,12 +1515,10 @@ impl WaylandWindowStatePtr {
+@@ -1130,12 +1152,16 @@ impl WaylandWindowStatePtr {
+             .map(|v| f32::from(v) as i32)
+             .map_size(|v| if v <= 0 { 1 } else { v });
+ 
+-            state.surface_state.set_geometry(
+-                window_geometry.origin.x,
+-                window_geometry.origin.y,
+-                window_geometry.size.width,
+-                window_geometry.size.height,
+-            );
++            // A layer configure answers a size request; echoing it with set_size would
++            // overwrite a newer request when multiple configure replies are queued.
++            if !matches!(state.surface_state, WaylandSurfaceState::LayerShell(_)) {
++                state.surface_state.set_geometry(
++                    window_geometry.origin.x,
++                    window_geometry.origin.y,
++                    window_geometry.size.width,
++                    window_geometry.size.height,
++                );
++            }
+ 
+             let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
+             drop(state);
+@@ -1493,12 +1519,10 @@ impl WaylandWindowStatePtr {
              self.callbacks.borrow_mut().resize = Some(fun);
          }
  
@@ -158,7 +181,28 @@ index 3f2671d..ff987e6 100644
          }
      }
  
-@@ -1803,6 +1823,19 @@ impl PlatformWindow for WaylandWindow {
+@@ -1704,6 +1728,20 @@ impl PlatformWindow for WaylandWindow {
+             return;
+         }
+ 
++        // Layer-shell sizes are requests: opposite anchors let the compositor choose the width.
++        // Wait for its configure instead of asynchronously applying a possibly stale requested
++        // size after that configure has already supplied the actual dimensions.
++        if matches!(state.surface_state, WaylandSurfaceState::LayerShell(_)) {
++            state.surface_state.set_geometry(
++                0,
++                0,
++                f32::from(size.width).max(1.) as i32,
++                f32::from(size.height).max(1.) as i32,
++            );
++            state.surface.commit();
++            return;
++        }
++
+         // Keep window geometry consistent with configure handling. On Wayland, window geometry is
+         // surface-local: resizing should not attempt to translate the window; the compositor
+         // controls placement. We also account for client-side decoration insets and tiling.
+@@ -1803,6 +1841,19 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
@@ -178,7 +222,7 @@ index 3f2671d..ff987e6 100644
      fn request_attention(&self) {}
  
      fn is_active(&self) -> bool {
-@@ -1965,10 +1998,28 @@ impl PlatformWindow for WaylandWindow {
+@@ -1965,10 +2016,28 @@ impl PlatformWindow for WaylandWindow {
              let callback = state.surface.frame(&state.globals.qh, state.surface.id());
              state.pending_frame_callback = Some(callback);
          }
@@ -207,7 +251,7 @@ index 3f2671d..ff987e6 100644
              state.presentation = state.presentation.failed();
              self.0.frame_loop.set(FrameLoop::PresentationFailed);
          }
-@@ -2049,6 +2100,19 @@ impl PlatformWindow for WaylandWindow {
+@@ -2049,6 +2118,19 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
