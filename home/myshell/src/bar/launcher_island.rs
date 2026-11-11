@@ -3,6 +3,7 @@
 //! name in the middle), and a search field and results drop below. While it's open, the bar takes
 //! the keyboard.
 
+use gpui::ClickEvent;
 use gpui::KeyDownEvent;
 use gpui::layer_shell::KeyboardInteractivity;
 
@@ -185,8 +186,8 @@ impl Bar {
             (Motion::Left, Motion::Right)
         };
         match (keystroke.key.as_str(), control) {
-            // Ctrl-Enter copies an emoji, rather than typing it.
-            ("enter", copy) => self.launch(None, copy, cx),
+            // Shift-Enter copies an emoji, rather than typing it.
+            ("enter", _) => self.launch(None, shift, cx),
             // Ctrl-h/j/k/l are the arrow keys, as in vim.
             ("h", true) => with(cx, &|l, cx| l.move_to(Motion::Left, shift, cx)),
             ("l", true) => with(cx, &|l, cx| l.move_to(Motion::Right, shift, cx)),
@@ -694,6 +695,8 @@ impl Bar {
                         .child(entry.mode.name()),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.launch(Some(index), false, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.launch(Some(index), event.modifiers().shift, cx)
+            }))
     }
 }

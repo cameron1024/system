@@ -48,7 +48,7 @@ pub fn programs() -> Vec<Entry> {
 }
 
 /// Every emoji (without skin tones), in Unicode's order, found by name or shortcode. Choosing one
-/// copies it.
+/// types it, or copies it with shift.
 pub fn emoji() -> Vec<Entry> {
     (emojis::iter())
         .map(|emoji| {
