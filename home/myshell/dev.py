@@ -36,6 +36,8 @@ def main():
     elif os.environ.get("release") == "true":
         command.append("--release")
     command.extend(shlex.split(os.environ.get("cargo_args", "")))
+    if action != "fmt":
+        os.environ["RUSTFLAGS"] = f"{os.environ.get('RUSTFLAGS', '')} -C target-cpu=native".strip()
     if action != "fmt" and not os.environ.get("MYSHELL_DEVSHELL"):
         command = ["nix", "develop", "../..#myshell", "-c", *command]
 

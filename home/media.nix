@@ -3,13 +3,13 @@
   lib,
   ...
 }: {
-  config = lib.mkIf pkgs.stdenv.isLinux {
+  config = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     home.packages = with pkgs;
       [
         vlc
       ]
       ++ (
-        if (pkgs.system == "x86_64-linux")
+        if (pkgs.stdenv.hostPlatform.system == "x86_64-linux")
         then [
           # remarkable desktop is windows app
           # wineWowPackages.stable

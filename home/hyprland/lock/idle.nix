@@ -28,7 +28,7 @@
     then "systemctl suspend"
     else oledMitigations.powerOffDisplayCommand;
 in {
-  config = lib.mkIf (pkgs.stdenv.isLinux && useIdle) {
+  config = lib.mkIf (pkgs.stdenv.hostPlatform.isLinux && useIdle) {
     services.hypridle = {
       enable = true;
       settings = {

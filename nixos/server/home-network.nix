@@ -12,11 +12,10 @@
     (lib.mkIf config.services'.adguardhome.enable {
       services.adguardhome = {
         enable = true;
-        port = 4909;
-        host = "0.0.0.0";
         openFirewall = true;
         mutableSettings = false;
         settings = {
+          http.address = "0.0.0.0:4909";
           users = [
             {
               name = "admin";

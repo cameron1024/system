@@ -64,7 +64,7 @@ with lib; {
     # be activated once the session target is up.
     #
     # The xdg-desktop-portal *frontend* is D-Bus-activated and only ordered
-    # `After=dbus.service`. At login it gets activated early (by waybar/vicinae/
+    # `After=dbus.service`. At login it gets activated early (by waybar/
     # etc.) *before* graphical-session.target is reached. When it scans for a
     # ScreenCast implementation at that moment, the gnome backend isn't
     # activatable, so the frontend permanently drops the ScreenCast interface

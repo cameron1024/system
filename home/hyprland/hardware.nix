@@ -55,7 +55,7 @@
       }
     '';
 in {
-  config = lib.mkIf pkgs.stdenv.isLinux {
+  config = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     services.swayosd.enable = true;
     services.swayosd.stylePath = "${themeFile}";
 

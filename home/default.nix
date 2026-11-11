@@ -25,11 +25,9 @@
   home.homeDirectory = lib.mkDefault "/home/${config.home.username}";
   home.stateVersion = lib.mkDefault "25.05";
 
-  home.shellAliases.nv = "neovide --fork";
 
   home.packages = with pkgs;
     [
-      neovide
       ripdrag
 
       # GUI profiler
@@ -40,12 +38,12 @@
         '';
       }))
     ]
-    ++ lib.optionals pkgs.stdenv.isLinux [
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       appimage-run
       zmk-studio
       wl-clipboard
     ]
-    ++ lib.optionals (pkgs.stdenv.isLinux && osConfig != null) [
+    ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && osConfig != null) [
       pcmanfm
     ];
 

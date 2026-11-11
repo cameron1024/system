@@ -11,6 +11,7 @@ in {
     inputs.nix-snapd.nixosModules.default
 
     ./ai.nix
+    ./cpu.nix
     ./desktop
     ./docker.nix
     ./gpu.nix

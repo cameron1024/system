@@ -48,7 +48,7 @@ with lib; {
     };
 
     home.packages = with pkgs; [
-      inputs.hypr-utils.packages.${pkgs.system}.default
+      inputs.hypr-utils.packages.${pkgs.stdenv.hostPlatform.system}.default
 
       xdg-utils
       acpi

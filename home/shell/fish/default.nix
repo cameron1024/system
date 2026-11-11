@@ -8,7 +8,7 @@
     eval (/opt/homebrew/bin/brew shellenv)
   '';
   usersDir =
-    if pkgs.stdenv.isLinux
+    if pkgs.stdenv.hostPlatform.isLinux
     then "home"
     else "Users";
 in {
@@ -37,7 +37,7 @@ in {
         end
       ''
       + (
-        if pkgs.stdenv.isLinux
+        if pkgs.stdenv.hostPlatform.isLinux
         then ""
         else macExtras
       );

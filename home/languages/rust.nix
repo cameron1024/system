@@ -43,7 +43,7 @@
 
       python3 # needed for cargo-kani
     ]
-    ++ (lib.optionals stdenv.isLinux [
+    ++ (lib.optionals stdenv.hostPlatform.isLinux [
       cargo-rr
       binsider
     ]);

@@ -16,7 +16,7 @@ in {
       # --- Appearance: matches kitty ---
       theme = "Everforest Dark Hard";
       font-family =
-        if pkgs.stdenv.isLinux
+        if pkgs.stdenv.hostPlatform.isLinux
         then "FiraCode Nerd Font"
         else "Fira Code";
       font-size = 12;
@@ -30,7 +30,7 @@ in {
 
       # kitty: hide_window_decorations yes on Linux, no elsewhere.
       window-decoration =
-        if pkgs.stdenv.isLinux
+        if pkgs.stdenv.hostPlatform.isLinux
         then "none"
         else "auto";
 

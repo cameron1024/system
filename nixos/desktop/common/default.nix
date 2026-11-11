@@ -129,7 +129,7 @@ with lib; {
 
     # Logitech device manager (enables hi-res scrolling, SmartShift, etc.)
     hardware.logitech.wireless.enable = true;
-    hardware.logitech.wireless.enableGraphical = true; # Solaar GUI
+    programs.solaar.enable = true;
 
     # WebHID access for NuPhy keyboards (NuPhy IO web configurator). Must sort
     # before 73-seat-late.rules, which applies uaccess ACLs; extraRules lands in

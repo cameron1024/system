@@ -19,7 +19,7 @@ in {
   programs.kitty.themeFile = "everforest_dark_hard";
 
   programs.kitty.font.name =
-    if pkgs.stdenv.isLinux
+    if pkgs.stdenv.hostPlatform.isLinux
     then "FiraCode Nerd Font"
     else "Fira Code";
   programs.kitty.settings = {
@@ -51,7 +51,7 @@ in {
     cursor_trail_decay 0.1 0.2
 
     hide_window_decorations ${
-      if pkgs.stdenv.isLinux
+      if pkgs.stdenv.hostPlatform.isLinux
       then "yes"
       else "no"
     }

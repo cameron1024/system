@@ -4,16 +4,16 @@
   config,
   ...
 }: let
-  myshell = pkgs.callPackage ../myshell/package.nix {};
+  myshell = pkgs.nativeRust (pkgs.callPackage ../myshell/package.nix {});
   # dmenu for the shell's launcher: `printf 'a\nb' | myshell-menu -p Pick`.
-  myshell-menu = pkgs.rustPlatform.buildRustPackage {
+  myshell-menu = pkgs.nativeRust (pkgs.rustPlatform.buildRustPackage {
     pname = "myshell-menu";
     version = "0.1.0";
     src = ../myshell/menu;
     cargoLock.lockFile = ../myshell/menu/Cargo.lock;
-  };
+  });
 in {
-  config = lib.mkIf (pkgs.stdenv.isLinux && config.services'.desktop.enable) {
+  config = lib.mkIf (pkgs.stdenv.hostPlatform.isLinux && config.services'.desktop.enable) {
     systemd.user.startServices = "sd-switch";
     systemd.user.services.myshell = {
       Unit = {

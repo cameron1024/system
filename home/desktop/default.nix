@@ -21,15 +21,13 @@ in
     ./myshell.nix
     # ./noctalia.nix
     ./one-password.nix
-    ./picker.nix
+
     ./power-menu.nix
     ./waybar
     ./walker.nix
     ./sherlock.nix
     ./rofi
     ./wallpaper.nix
-    ./vicinae
-    ./streamdeck
   ];
 
   options.services'.desktop = {
@@ -124,18 +122,18 @@ in
     };
 
     home.packages =
-      if pkgs.stdenv.isLinux then
+      if pkgs.stdenv.hostPlatform.isLinux then
         (with pkgs; [
           libnotify
           wl-clipboard
           google-chrome
-          inputs.hexecute.packages.${pkgs.system}.default
+          inputs.hexecute.packages.${pkgs.stdenv.hostPlatform.system}.default
           s-tui
-          (inputs.handy.packages.${pkgs.system}.default.overrideAttrs (old: {
+          (pkgs.nativeRust (inputs.handy.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
             patches = (old.patches or []) ++ [
               ../../overlays/packages/handy-overlay-lifecycle.patch
             ];
-          }))
+          })))
           wtype
           dotool
         ])

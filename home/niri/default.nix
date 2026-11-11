@@ -22,7 +22,7 @@ with lib; {
     };
   };
 
-  config = mkIf (pkgs.stdenv.isLinux && (nixosConfig.programs'.niri.enable or false)) {
+  config = mkIf (pkgs.stdenv.hostPlatform.isLinux && (nixosConfig.programs'.niri.enable or false)) {
     services'.desktop.enable = true;
     home.packages = with pkgs; [
       wl-clipboard
@@ -54,6 +54,7 @@ with lib; {
     ];
 
     home.pointerCursor = {
+      enable = true;
       gtk.enable = true;
       package = pkgs.bibata-cursors;
       name = "Bibata-Modern-Classic";

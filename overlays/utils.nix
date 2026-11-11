@@ -1,6 +1,6 @@
 final: prev: {
   zmk-studio = final.callPackage ./packages/zmk-studio.nix {};
-  euphonica = final.callPackage ./packages/euphonica.nix {};
+  euphonica = final.nativeRust (final.callPackage ./packages/euphonica.nix {});
   material-rounded = final.callPackage ./packages/material-rounded.nix {};
 
   everforest-gtk-theme = final.stdenvNoCC.mkDerivation {
@@ -139,7 +139,7 @@ final: prev: {
 
     };
 
-  wayscriber = prev.rustPlatform.buildRustPackage rec {
+  wayscriber = final.nativeRust (prev.rustPlatform.buildRustPackage rec {
     name = "wayscriber";
     version = "0.0.0";
     src = prev.fetchFromGitHub {
@@ -160,7 +160,7 @@ final: prev: {
       cairo
       pango
     ];
-  };
+  });
 
   writeShellScriptNu = name: script: let
     scriptFile = final.writeText "script.nu" script;

@@ -1,6 +1,7 @@
 {
   lib,
   craneLib,
+  nativeRust,
   proton-pass-cli,
 }: let
   # Filters out everything not needed for a cargo build (readme, nix files,
@@ -18,11 +19,11 @@
   };
 
   # Dependencies are built as a separate derivation, so they are cached
-  # across source changes.
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+  # across source changes. They need the same RUSTFLAGS as the final build.
+  cargoArtifacts = nativeRust (craneLib.buildDepsOnly commonArgs);
 in
-  craneLib.buildPackage (commonArgs
+  nativeRust (craneLib.buildPackage (commonArgs
     // {
       inherit cargoArtifacts;
       meta.mainProgram = "router_deploy";
-    })
+    }))

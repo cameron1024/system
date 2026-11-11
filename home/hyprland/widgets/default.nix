@@ -15,7 +15,7 @@ in {
   config =
     lib.mkIf machine.linux {
       home.packages = [
-        inputs.astal.packages.${pkgs.system}.default
+        inputs.astal.packages.${pkgs.stdenv.hostPlatform.system}.default
         package
       ];
 

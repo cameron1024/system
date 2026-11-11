@@ -121,7 +121,7 @@ in
       enableNiriIntegration = mkEnableOption "Niri workspace switcher";
     };
 
-    config = mkIf (pkgs.stdenv.isLinux && cfg.enable) {
+    config = mkIf (pkgs.stdenv.hostPlatform.isLinux && cfg.enable) {
       wayland.windowManager.hyprland.settings = {
         exec-once = [
           "waybar"

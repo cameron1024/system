@@ -68,6 +68,7 @@ in {
         services'.standardMachine.enable = true;
         services'.standardMachine.zenKernel = false;
         # gpu'.arch = "zen5";
+        hardware'.cpuArch = "znver5";
 
         boot.loader.efi.efiSysMountPoint = "/boot";
 
@@ -95,8 +96,7 @@ in {
     homeModules = [
       {
         home.stateVersion = "25.05";
-        services'.streamdeck.enable = true;
-        
+
         programs'.deployment-tools.enable = true;
       }
     ];
@@ -104,11 +104,12 @@ in {
       ./hardware/fast.nix
       ./mt7927-bt-firmware.nix
       ../ext/bolt_scroll
-      ({pkgs, lib, ...}: {
+      {
         system.stateVersion = "25.05";
         services'.standardMachine.enable = true;
         services'.standardMachine.zenKernel = false;
         gpu'.arch = "zen5";
+        hardware'.cpuArch = "znver5";
 
         boot.loader.efi.efiSysMountPoint = "/boot";
         boot.binfmt.emulatedSystems = ["aarch64-linux"];
@@ -129,12 +130,7 @@ in {
         programs.steam.enable = true;
 
         services'.bolt-scroll.enable = true;
-
-        # udev rules for Elgato Stream Deck USB access (the HM module that drives
-        # services'.streamdeck can't set system-level udev rules itself).
-        services.udev.packages = [pkgs.streamcontroller];
-
-      })
+      }
     ];
   };
   thinkchad = mkSystem {

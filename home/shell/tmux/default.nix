@@ -67,7 +67,7 @@ in {
         bind -n M-enter set -g status
       ''
       + (
-        if pkgs.stdenv.isLinux
+        if pkgs.stdenv.hostPlatform.isLinux
         then ""
         else ''
           set-option -g default-command ${pkgs.fish}/bin/fish

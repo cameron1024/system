@@ -7,7 +7,7 @@
 with lib; {
   imports = [./idle.nix];
 
-  config = mkIf (pkgs.stdenv.isLinux && osConfig.services'.desktop.enable or false) {
+  config = mkIf (pkgs.stdenv.hostPlatform.isLinux && osConfig.services'.desktop.enable or false) {
     wayland.windowManager.hyprland.settings = {
       bind = [
         "SUPER, escape, exec, hyprlock"
@@ -15,7 +15,7 @@ with lib; {
     };
 
     programs.hyprlock = {
-      enable = pkgs.stdenv.isLinux;
+      enable = pkgs.stdenv.hostPlatform.isLinux;
       settings = with (import ../../../nixos/machines/colors.nix).everforest;
       with pkgs.cams-utils.hyprland; {
         general = {

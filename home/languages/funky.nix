@@ -11,7 +11,7 @@
       ponyc # pony compiler
       pony-corral # pony package manager
     ]
-    ++ lib.optionals pkgs.stdenv.isLinux [
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
       rakudo
     ];
 }

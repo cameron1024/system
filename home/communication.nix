@@ -63,7 +63,7 @@ in
     set render-loading-fg "#d3c6aa"
   '';
 
-  home.packages = lib.mkIf pkgs.stdenv.isLinux (
+  home.packages = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
     with pkgs;
     [
       zapzap # PWA whatsapp

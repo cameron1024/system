@@ -10,7 +10,7 @@
       presenterm
     ]
     ++ (
-      if pkgs.stdenv.isLinux
+      if pkgs.stdenv.hostPlatform.isLinux
       then [pkgs.tdf]
       else []
     );

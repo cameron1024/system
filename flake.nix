@@ -61,13 +61,6 @@
     bun2nix.inputs.nixpkgs.follows = "nixpkgs";
     bun2nix.inputs.systems.follows = "systems";
     handy.inputs.bun2nix.follows = "bun2nix";
-
-    vicinae.url = "github:vicinaehq/vicinae";
-    # Must match system mesa's glibc, otherwise EGL fails to load and the server aborts
-    vicinae.inputs.nixpkgs.follows = "nixpkgs";
-
-    streamcontroller.url = "github:Daaboulex/streamcontroller-nix";
-    streamcontroller.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs = inputs: let
@@ -232,10 +225,12 @@
             pkgs = import inputs.nixpkgs {
               inherit system;
               config.allowUnfree = true;
-              overlays = import ./overlays {
-                inherit inputs;
-                optimizations = false;
-              };
+              overlays =
+                import ./overlays {
+                  inherit inputs;
+                  optimizations = false;
+                }
+                ++ [(import ./overlays/native-rust.nix null)];
             };
             extraSpecialArgs = {
               inherit inputs;

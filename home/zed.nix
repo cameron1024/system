@@ -1,7 +1,7 @@
 {inputs, pkgs, lib, config, ...}:
 lib.mkIf config.services'.desktop.enable {
   home.packages = with pkgs; [
-    inputs.zed.packages.${pkgs.system}.default
+    inputs.zed.packages.${pkgs.stdenv.hostPlatform.system}.default
     sentry-cli
     bubblewrap
     claude-code

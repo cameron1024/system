@@ -22,7 +22,7 @@ in {
     ./hy3.nix
   ];
 
-  home.packages = lib.mkIf pkgs.stdenv.isLinux [
+  home.packages = lib.mkIf pkgs.stdenv.hostPlatform.isLinux [
     toggleGaps
     pkgs.google-chrome-stable
   ];

@@ -12,7 +12,7 @@
   programs.difftastic.enable = true;
   programs.difftastic.options.display = "inline";
   programs.difftastic.git.enable = true;
-  programs.difftastic.git.diffToolMode = true;
+  programs.difftastic.git.mode = "both";
 
   programs.lazygit = {
     enable = true;

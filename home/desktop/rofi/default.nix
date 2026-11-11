@@ -16,10 +16,12 @@ with lib; {
     programs.rofi = {
       enable = true;
       # package = pkgs.rofi-wayland;
-      cycle = true;
-      font = "Fira Code NerdFont";
-      location = "left";
-      terminal = "kitty";
+      settings = {
+        cycle = true;
+        font = "Fira Code NerdFont";
+        location = 8; # left
+        terminal = "kitty";
+      };
       theme = ./style.rasi;
 
       plugins = with pkgs; [

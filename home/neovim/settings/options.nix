@@ -47,7 +47,7 @@
     spell = true;
 
     guifont =
-      if pkgs.stdenv.isLinux
+      if pkgs.stdenv.hostPlatform.isLinux
       then "FiraCode Nerd Font:10"
       else "Fira Code:10";
 
