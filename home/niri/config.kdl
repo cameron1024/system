@@ -604,7 +604,7 @@ binds {
     Mod+N hotkey-overlay-title="Notifications" repeat=false { spawn "gdbus" "call" "--session" "--dest" "org.myshell.Shell" "--object-path" "/org/myshell/Shell" "--method" "org.myshell.Shell.Activate" "notifications"; }
     Mod+Shift+N hotkey-overlay-title="Do Not Disturb" repeat=false { spawn "gdbus" "call" "--session" "--dest" "org.myshell.Shell" "--object-path" "/org/myshell/Shell" "--method" "org.myshell.Shell.ToggleDoNotDisturb"; }
     Mod+Shift+Backspace hotkey-overlay-title="Lock Screen" { spawn "hyprlock"; }
-    Mod+Return hotkey-overlay-title="Terminal" { spawn "kitty" "tmux"; }
+    Mod+Return hotkey-overlay-title="Terminal" { spawn "ghostty" "-e" "tmux"; }
     Mod+Shift+Return hotkey-overlay-title="Firefox" { spawn "firefox"; }
     Super+W hotkey-overlay-title="Wi-Fi" repeat=false { spawn "gdbus" "call" "--session" "--dest" "org.myshell.Shell" "--object-path" "/org/myshell/Shell" "--method" "org.myshell.Shell.OpenWifi"; }
     Super+Shift+W hotkey-overlay-title="Toggle Wi-Fi" repeat=false { spawn "gdbus" "call" "--session" "--dest" "org.myshell.Shell" "--object-path" "/org/myshell/Shell" "--method" "org.myshell.Shell.ToggleWifi"; }

@@ -32,13 +32,18 @@ in {
       ''
         ${builtins.readFile ./everforest.tmux}
 
-        set -g default-terminal "xterm-256color"
-        set -ag terminal-overrides ",xterm-256color:RGB:Sxl"
+        # Describe tmux to applications, not the outer terminal.
+        set -g default-terminal "tmux-256color"
+        set -ag terminal-overrides ",xterm-256color:RGB"
 
         set -s set-clipboard on
         set -s extended-keys on
-        set -as terminal-features 'extkeys'
+        set -s extended-keys-format csi-u
+        set -as terminal-features ',xterm-ghostty:RGB:extkeys:clipboard'
+        set -as terminal-features ',xterm-kitty:RGB:extkeys:clipboard'
 
+        # Image applications must also wrap Kitty graphics in tmux passthrough;
+        # tmux does not manage these images natively.
         set -gq allow-passthrough on
         set -g visual-activity off
 

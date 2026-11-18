@@ -13,32 +13,36 @@ in {
     enableFishIntegration = config.programs.fish.enable;
 
     settings = {
-      # --- Appearance: matches kitty ---
+      # Keep the Everforest palette, but distinguish this from kitty with a
+      # darker, opaque background (independent of the wallpaper).
       theme = "Everforest Dark Hard";
+      background = "#1e2529";
       font-family =
         if pkgs.stdenv.hostPlatform.isLinux
         then "FiraCode Nerd Font"
         else "Fira Code";
       font-size = 12;
+      font-feature = ["calt" "liga"];
 
-      # kitty: background_opacity = 0.9
-      background-opacity = 0.9;
+      background-opacity = 1;
 
       # kitty: cursor_trail 1 / cursor_trail_decay — replicated via the GLSL
       # cursor-trail shader (ghostty has no native cursor trail).
       custom-shader = "${shader}";
+      custom-shader-animation = true;
 
       # kitty: hide_window_decorations yes on Linux, no elsewhere.
       window-decoration =
         if pkgs.stdenv.hostPlatform.isLinux
         then "none"
         else "auto";
+      gtk-tabs-location = "hidden";
+      scrollbar = "never";
+      window-padding-x = 0;
+      window-padding-y = 0;
 
       # kitty: confirm_os_window_close = 0
       confirm-close-surface = false;
-
-      # kitty: disable_ligatures = never -> ligatures always on (ghostty default,
-      # left explicit for parity).
 
       # Advanced terminal features used heavily:
       #   * Kitty graphics protocol (images) — enabled by default in ghostty.
