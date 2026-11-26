@@ -481,6 +481,27 @@ impl Bar {
         }
     }
 
+    /// Dismisses the displayed notifications, including when their hover dropdown is open.
+    pub fn dismiss_toasts(&mut self, cx: &mut Context<Self>) -> bool {
+        let ids: Vec<i32> = self
+            .toasts
+            .iter()
+            .filter(|toast| toast.reveal.visible)
+            .map(|toast| toast.notification.id)
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.sources.notifications.update(cx, |notifications, cx| {
+            for &id in &ids {
+                notifications.mark_read(id, cx);
+            }
+        });
+        self.hide_toasts(cx);
+        self.unhover(cx);
+        true
+    }
+
     pub fn hide_toasts(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<i32> = (self.toasts.iter())
             .map(|toast| toast.notification.id)

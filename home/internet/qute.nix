@@ -31,6 +31,9 @@ let
   };
 in
 {
+  xdg.dataFile."qutebrowser/qtwebengine_dictionaries/en-GB.bdic".source =
+    pkgs.hunspellDictsChromium.en-gb;
+
   programs.qutebrowser = {
     enable = true;
 
@@ -70,6 +73,8 @@ in
     '';
 
     settings = {
+      content.headers.accept_language = "en-GB,en;q=0.9";
+      spellcheck.languages = ["en-GB"];
       url.start_pages = [ "file://${startpage}" ];
       tabs.show = "multiple";
       tabs.position = "bottom";

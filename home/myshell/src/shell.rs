@@ -212,7 +212,17 @@ impl Shell {
                 shell.close_launcher_except(bar.into(), cx);
                 let _ = bar.update(cx, |bar, _, cx| bar.open_menu(menu, cx));
             }),
-            Command::ToggleDoNotDisturb => self.toggle_do_not_disturb(cx),
+            Command::ToggleDoNotDisturb => {
+                let mut dismissed = false;
+                for bar in &self.bars {
+                    dismissed |= bar
+                        .update(cx, |bar, _, cx| bar.dismiss_toasts(cx))
+                        .unwrap_or(false);
+                }
+                if !dismissed {
+                    self.toggle_do_not_disturb(cx);
+                }
+            }
             Command::OpenWifi => self.on_focused_bar(cx, |_, bar, cx| {
                 let _ = bar.update(cx, |bar, window, cx| bar.open_wifi(window, cx));
             }),

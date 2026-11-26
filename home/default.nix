@@ -25,9 +25,12 @@
   home.homeDirectory = lib.mkDefault "/home/${config.home.username}";
   home.stateVersion = lib.mkDefault "25.05";
 
+  home.language.base = "en_GB.UTF-8";
+  home.sessionVariables.LANGUAGE = "en_GB:en";
 
   home.packages = with pkgs;
     [
+      hunspellDicts.en_GB-ise
       ripdrag
 
       # GUI profiler

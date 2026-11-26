@@ -45,6 +45,7 @@
     # textwidth.__raw = "vim.g.started_by_firenvim and 0 or 80";
 
     spell = true;
+    spelllang = "en_gb";
 
     guifont =
       if pkgs.stdenv.hostPlatform.isLinux

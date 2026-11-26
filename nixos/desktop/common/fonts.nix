@@ -8,6 +8,7 @@
     fonts.enableDefaultPackages = true;
     fonts.packages = with pkgs; [
       fira-code
+      (google-fonts.override { fonts = ["Fredoka"]; })
       inter
       josefin
       material-design-icons
