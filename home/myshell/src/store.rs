@@ -26,7 +26,7 @@ diesel::table! {
         app_icon -> Text,
         summary -> Text,
         body -> Text,
-        default_action -> Nullable<Text>,
+        // The old nullable default_action column is left in SQLite to preserve existing history.
         received_at -> BigInt,
         read_at -> Nullable<BigInt>,
         icon -> Nullable<Text>,
@@ -48,7 +48,6 @@ pub struct Notification {
     pub app_icon: String,
     pub summary: String,
     pub body: String,
-    pub default_action: Option<String>,
     /// Unix milliseconds.
     pub received_at: i64,
     pub read_at: Option<i64>,
@@ -76,7 +75,6 @@ pub struct NewNotification {
     pub app_icon: String,
     pub summary: String,
     pub body: String,
-    pub default_action: Option<String>,
     pub received_at: i64,
     /// Always None: new and replaced notifications are unread.
     pub read_at: Option<i64>,
@@ -306,7 +304,6 @@ mod tests {
                 app_icon: String::new(),
                 summary: index.to_string(),
                 body: String::new(),
-                default_action: None,
                 received_at: index,
                 read_at: None,
                 icon: None,

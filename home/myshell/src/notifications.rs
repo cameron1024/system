@@ -31,8 +31,17 @@ const CLOSED_BY_SENDER: u32 = 3;
 /// Emitted when a notification arrives or is updated.
 pub struct Arrived;
 
+pub const DEFAULT_ACTION: &str = "default";
+
+pub struct Action {
+    pub key: String,
+    pub label: String,
+}
+
 pub struct Notifications {
     entries: Vec<Notification>,
+    /// Callbacks belong to the live D-Bus session, not to saved notification history.
+    actions: HashMap<i32, Vec<Action>>,
     /// In the whole history, not just `entries`.
     unread: usize,
     pub show_read: bool,
@@ -51,8 +60,8 @@ pub struct Notifications {
 impl EventEmitter<Arrived> for Notifications {}
 
 enum Event {
-    Added(Notification),
-    Replaced(Notification, bool),
+    Added(Notification, Vec<Action>),
+    Replaced(Notification, Vec<Action>, bool),
     /// Read elsewhere (e.g. by the sender); carries whether it was unread.
     Closed(i32, bool),
     Loaded(Option<Key>, Vec<Notification>),
@@ -103,6 +112,7 @@ impl Notifications {
         });
         let mut this = Self {
             entries: Vec::new(),
+            actions: HashMap::new(),
             unread,
             show_read: false,
             do_not_disturb,
@@ -119,6 +129,16 @@ impl Notifications {
 
     pub fn unread(&self) -> usize {
         self.unread
+    }
+
+    pub fn actions(&self, id: i32) -> &[Action] {
+        self.actions.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// A card click must not choose a named action on the user's behalf.
+    pub fn can_click_card(&self, id: i32) -> bool {
+        let actions = self.actions(id);
+        actions.is_empty() || actions.iter().any(|action| action.key == DEFAULT_ACTION)
     }
 
     /// What the dropdown lists: unread notifications, then read ones if shown.
@@ -162,19 +182,17 @@ impl Notifications {
 
     fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Added(notification) => {
+            Event::Added(notification, actions) => {
                 self.unread += 1;
-                self.entries.insert(0, notification);
-                cx.emit(Arrived);
+                self.arrived(notification, actions, cx);
             }
-            Event::Replaced(notification, was_read) => {
+            Event::Replaced(notification, actions, was_read) => {
                 self.unread += usize::from(was_read);
                 self.entries.retain(|entry| entry.id != notification.id);
-                // Replaced notifications are unread and newest, so first.
-                self.entries.insert(0, notification);
-                cx.emit(Arrived);
+                self.arrived(notification, actions, cx);
             }
             Event::Closed(id, was_unread) => {
+                self.actions.remove(&id);
                 self.unread = self.unread.saturating_sub(usize::from(was_unread));
                 let read_at = now();
                 if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
@@ -198,6 +216,21 @@ impl Notifications {
         cx.notify();
     }
 
+    fn arrived(
+        &mut self,
+        notification: Notification,
+        actions: Vec<Action>,
+        cx: &mut Context<Self>,
+    ) {
+        if actions.is_empty() {
+            self.actions.remove(&notification.id);
+        } else {
+            self.actions.insert(notification.id, actions);
+        }
+        self.entries.insert(0, notification);
+        cx.emit(Arrived);
+    }
+
     /// Restores the order after entries change state, dropping any that moved past the cursor.
     fn normalize(&mut self) {
         self.entries.sort_by_key(Notification::key);
@@ -219,12 +252,29 @@ impl Notifications {
     /// Slack doesn't close notifications once they're read, but its summary names the
     /// conversation (e.g. "[workspace] in #channel"), so the rest of the conversation's are marked
     /// read too.
-    pub fn act(&mut self, id: i32, activation: Activation, cx: &mut Context<Self>) {
-        let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else {
-            return;
+    pub fn act(
+        &mut self,
+        id: i32,
+        key: &str,
+        activation: Activation,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id && !entry.is_read())
+        else {
+            return false;
         };
-        if let Some(action) = entry.default_action.clone() {
-            self.write(Write::Signal(Signal::ActionInvoked(id, action, activation)));
+        let actions = self.actions(id);
+        if actions.iter().any(|action| action.key == key) {
+            self.write(Write::Signal(Signal::ActionInvoked(
+                id,
+                key.to_owned(),
+                activation,
+            )));
+        } else if key != DEFAULT_ACTION || !actions.is_empty() {
+            return false;
         }
         let conversation =
             (entry.app_name == "Slack").then(|| (entry.app_name.clone(), entry.summary.clone()));
@@ -232,6 +282,7 @@ impl Notifications {
         if let Some((app_name, summary)) = conversation {
             self.write(Write::MarkConversationRead(app_name, summary, now()));
         }
+        true
     }
 
     pub fn mark_read(&mut self, id: i32, cx: &mut Context<Self>) {
@@ -243,6 +294,7 @@ impl Notifications {
         }
         let read_at = now();
         entry.read_at = Some(read_at);
+        self.actions.remove(&id);
         self.unread = self.unread.saturating_sub(1);
         self.normalize();
         self.write(Write::MarkRead(id, read_at));
@@ -252,6 +304,7 @@ impl Notifications {
 
     pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         let read_at = now();
+        self.actions.clear();
         let mut loaded_unread = 0;
         for entry in self.entries.iter_mut().filter(|entry| !entry.is_read()) {
             entry.read_at = Some(read_at);
@@ -392,19 +445,12 @@ impl Server {
             &app_name,
         );
         let failed = |error: crate::data_source::Error| zbus::fdo::Error::Failed(error.to_string());
-        // Actions are (key, label) pairs; clicking invokes "default", else the only action.
-        let keys: Vec<&String> = actions.iter().step_by(2).collect();
-        let default_action = keys
-            .iter()
-            .find(|key| key.as_str() == "default")
-            .or(if keys.len() == 1 { keys.first() } else { None })
-            .map(|key| key.to_string());
+        let actions = parse_actions(actions);
         let new = NewNotification {
             app_name,
             app_icon,
             summary,
             body,
-            default_action,
             received_at: now(),
             read_at: None,
             icon,
@@ -414,12 +460,14 @@ impl Server {
                 .replace(replaces_id as i32, &new)
                 .map_err(failed)?
         {
-            let _ = (self.events).unbounded_send(Event::Replaced(notification, was_read));
+            let _ = (self.events).unbounded_send(Event::Replaced(notification, actions, was_read));
             return Ok(replaces_id);
         }
         let notification = self.store.insert(&new).map_err(failed)?;
         let id = notification.id as u32;
-        let _ = self.events.unbounded_send(Event::Added(notification));
+        let _ = self
+            .events
+            .unbounded_send(Event::Added(notification, actions));
         Ok(id)
     }
 
@@ -461,4 +509,50 @@ impl Server {
         id: u32,
         action_key: &str,
     ) -> zbus::Result<()>;
+}
+
+fn parse_actions(actions: Vec<String>) -> Vec<Action> {
+    let mut strings = actions.into_iter();
+    std::iter::from_fn(|| {
+        Some(Action {
+            key: strings.next()?,
+            label: strings.next()?,
+        })
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_complete_action_pairs_in_sender_order() {
+        let actions = parse_actions(
+            [
+                DEFAULT_ACTION,
+                "",
+                "reply",
+                "Reply",
+                "archive",
+                "Archive",
+                "dangling",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        );
+        let pairs: Vec<_> = actions
+            .iter()
+            .map(|action| (action.key.as_str(), action.label.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (DEFAULT_ACTION, ""),
+                ("reply", "Reply"),
+                ("archive", "Archive")
+            ]
+        );
+    }
 }

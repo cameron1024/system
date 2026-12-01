@@ -64,6 +64,7 @@ use crate::fade::background;
 use crate::fade::tinted;
 use crate::liquid;
 use crate::notifications::Activation;
+use crate::notifications::DEFAULT_ACTION;
 use crate::notifications::Notification;
 use crate::notifications::Notifications;
 use crate::outside_click;
@@ -439,7 +440,11 @@ impl Bar {
             return;
         };
         // Updates don't extend the toasts' time.
-        if (self.toasts.iter()).any(|toast| toast.notification.id == newest.id) {
+        if let Some(toast) =
+            (self.toasts.iter_mut()).find(|toast| toast.notification.id == newest.id)
+        {
+            toast.notification = newest;
+            cx.notify();
             return;
         }
         let now = Instant::now();
@@ -2132,6 +2137,7 @@ impl Bar {
         let cards: Vec<_> = (self.toast_cards(now).collect::<Vec<_>>().into_iter())
             .map(|(toast, card, progress)| {
                 let id = toast.notification.id;
+                let clickable = self.sources.notifications.read(cx).can_click_card(id);
                 div()
                     .id(("toast", id as usize))
                     .absolute()
@@ -2140,7 +2146,6 @@ impl Bar {
                     .w(card.size.width)
                     .h(card.size.height)
                     .opacity(progress)
-                    .cursor_pointer()
                     .child(
                         div()
                             .absolute()
@@ -2157,6 +2162,7 @@ impl Bar {
                             self.notification_hover(id, cx),
                             ("toast", id as usize).into(),
                         )),
+                        self.notification_actions(id, cx),
                     ))
                     .child(
                         div()
@@ -2164,6 +2170,7 @@ impl Bar {
                             .absolute()
                             .top(px((ROW_HEIGHT - TICK) / 2.))
                             .right(px(TICK_INSET))
+                            .cursor_pointer()
                             .child(tick(true))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -2171,9 +2178,16 @@ impl Bar {
                                 this.remove(id, None, cx);
                             })),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.remove(id, Some(window.request_activation_token()), cx)
-                    }))
+                    .when(clickable, |card| {
+                        card.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove(
+                                    id,
+                                    Some((DEFAULT_ACTION, window.request_activation_token())),
+                                    cx,
+                                )
+                            }))
+                    })
             })
             .collect();
         div()
@@ -2186,12 +2200,64 @@ impl Bar {
             .children(cards)
     }
 
+    /// The same action buttons in the toast and dropdown, without changing either card's size.
+    fn notification_actions(&self, id: i32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let buttons: Vec<_> = self
+            .sources
+            .notifications
+            .read(cx)
+            .actions(id)
+            .iter()
+            .filter(|action| action.key != DEFAULT_ACTION)
+            .enumerate()
+            .map(|(index, action)| {
+                let key = action.key.clone();
+                let label = action.label.replace('\n', " ");
+                div()
+                    .id(("notification-action", index))
+                    .flex_shrink_0()
+                    .max_w_full()
+                    .px_2()
+                    .rounded(px(4.))
+                    .bg(theme::CARD)
+                    .hover(|style| style.bg(theme::SELECTED))
+                    .text_size(px(12.))
+                    .line_height(px(20.))
+                    .text_color(theme::FOREGROUND)
+                    .truncate()
+                    .cursor_pointer()
+                    .child(if label.is_empty() { key.clone() } else { label })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.remove(id, Some((&key, window.request_activation_token())), cx);
+                    }))
+            })
+            .collect();
+        (!buttons.is_empty()).then(|| {
+            div()
+                .id("notification-actions")
+                .flex()
+                .gap_1()
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .on_scroll_wheel(|event, _, cx| {
+                    let delta = event.delta.pixel_delta(px(16.));
+                    if delta.x.abs() > delta.y.abs() {
+                        cx.stop_propagation();
+                    }
+                })
+                .children(buttons)
+                .into_any_element()
+        })
+    }
+
     /// Marks an unread notification read (and optionally acts on it), animating it out. The
     /// change applies before the next frame, so the next row's click targets are already where
     /// this one's were: rapid clicks never miss.
     /// With `act`, the notification is acted on (letting the sender raise its window, if given a
     /// token).
-    fn remove(&mut self, id: i32, act: Option<Activation>, cx: &mut Context<Self>) {
+    fn remove(&mut self, id: i32, act: Option<(&str, Activation)>, cx: &mut Context<Self>) {
         self.remove_from(id, act, 0., 1., cx);
     }
 
@@ -2199,7 +2265,7 @@ impl Bar {
     fn remove_from(
         &mut self,
         id: i32,
-        act: Option<Activation>,
+        act: Option<(&str, Activation)>,
         from: f32,
         direction: f32,
         cx: &mut Context<Self>,
@@ -2211,6 +2277,18 @@ impl Bar {
         };
         let notification = visible[index].clone();
         let reappears = notifications.show_read;
+        let acted = act.is_some();
+        let removed = (self.sources.notifications).update(cx, |notifications, cx| {
+            if let Some((key, activation)) = act {
+                notifications.act(id, key, activation, cx)
+            } else {
+                notifications.mark_read(id, cx);
+                true
+            }
+        });
+        if !removed {
+            return;
+        }
         if !notification.is_read() {
             // Gaps below the removed row now sit one row higher.
             for removal in &mut self.removals {
@@ -2227,14 +2305,6 @@ impl Bar {
                 direction,
             });
         }
-        let acted = act.is_some();
-        (self.sources.notifications).update(cx, |notifications, cx| {
-            if let Some(activation) = act {
-                notifications.act(id, activation, cx)
-            } else {
-                notifications.mark_read(id, cx)
-            }
-        });
         if acted {
             // Acting usually focuses the sender, so get out of the way.
             let action = ModuleAction::Notifications(NotificationAction::CloseDropdown);
@@ -2365,7 +2435,7 @@ impl Bar {
                     .map(|other| other.gap(now))
                     .sum();
                 let swipe = removal.swipe(now);
-                notification_card(&removal.notification, timestamp, Tick::Icon, None)
+                notification_card(&removal.notification, timestamp, Tick::Icon, None, None)
                     .absolute()
                     .top(px(ROW_GAP + above))
                     .left(px(
@@ -2399,6 +2469,7 @@ impl Bar {
                     ("notification", id as usize).into(),
                 )
             }),
+            self.notification_actions(id, cx),
         )
         .absolute()
         .top(px(ROW_GAP + offset))
@@ -2410,7 +2481,6 @@ impl Bar {
         // The toast draws this card, in the same place, until the dropdown has fully opened.
         .when(self.toast_covers(id), |card| card.invisible());
         slot.id(("notification", id as usize))
-            .cursor_pointer()
             .when(separated, |slot| {
                 slot.child(
                     div()
@@ -2431,6 +2501,7 @@ impl Bar {
                         .top(px(ROW_GAP + (ROW_HEIGHT - TICK) / 2.))
                         .right(px(TICK_INSET))
                         .size(px(TICK))
+                        .cursor_pointer()
                         .child(
                             tick(true)
                                 .top(px(offset))
@@ -2457,11 +2528,21 @@ impl Bar {
                     }),
                 )
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !std::mem::take(&mut this.dragged) {
-                    this.remove(id, Some(window.request_activation_token()), cx)
-                }
-            }))
+            .when(
+                !read && self.sources.notifications.read(cx).can_click_card(id),
+                |slot| {
+                    slot.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if !std::mem::take(&mut this.dragged) {
+                                this.remove(
+                                    id,
+                                    Some((DEFAULT_ACTION, window.request_activation_token())),
+                                    cx,
+                                )
+                            }
+                        }))
+                },
+            )
     }
 
     /// A horizontal scroll over an unread notification drags it; far enough when the gesture
@@ -2668,6 +2749,7 @@ fn notification_card(
     now: &jiff::Zoned,
     tick_: Tick,
     hover: Option<(Entity<HoverFade>, ElementId)>,
+    actions: Option<AnyElement>,
 ) -> Div {
     const GAP: f32 = 10.;
     // Notification text is plain (no body-markup capability), but may span lines.
@@ -2679,6 +2761,7 @@ fn notification_card(
         .flex()
         .flex_col()
         .justify_center()
+        .when(actions.is_some(), |text| text.line_height(px(16.)))
         .child(
             div()
                 .flex()
@@ -2711,7 +2794,8 @@ fn notification_card(
                     .text_color(theme::palette::GREY2)
                     .child(line(&notification.body)),
             )
-        });
+        })
+        .children(actions);
     div()
         .h(px(ROW_HEIGHT))
         .pl_2p5()
