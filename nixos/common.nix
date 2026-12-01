@@ -6,6 +6,10 @@
   ...
 }: let
   cfg = config.machine;
+  nixTelemetryOptOut = {
+    DETSYS_IDS_TELEMETRY = "disabled";
+    NIX_SENTRY_ENDPOINT = "";
+  };
 in {
   imports = [
     inputs.nix-snapd.nixosModules.default
@@ -177,6 +181,11 @@ in {
     nixpkgs.config.permittedInsecurePackages = [
       "electron-39.8.10"
     ];
+
+    # Determinate Nix reads these opt-outs from the environment, not nix.conf.
+    environment.sessionVariables = nixTelemetryOptOut;
+    systemd.services.nix-daemon.environment = nixTelemetryOptOut;
+
     nix = {
       registry.nixpkgs.flake = inputs.nixpkgs;
 
