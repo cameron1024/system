@@ -8,6 +8,7 @@
   makeWrapper,
   fontconfig,
   freetype,
+  sqlite,
   wayland,
   libxkbcommon,
   vulkan-loader,
@@ -55,7 +56,7 @@ in
       };
     };
     nativeBuildInputs = [pkg-config makeWrapper];
-    buildInputs = [fontconfig freetype] ++ runtimeLibs;
+    buildInputs = [fontconfig freetype sqlite] ++ runtimeLibs;
     MYSHELL_QALC = "${libqalculate}/bin/qalc";
     MYSHELL_WTYPE = "${wtype}/bin/wtype";
     postFixup = ''

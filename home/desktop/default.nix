@@ -130,6 +130,7 @@ in
           inputs.hexecute.packages.${pkgs.stdenv.hostPlatform.system}.default
           s-tui
           (pkgs.nativeRust (inputs.handy.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
+            buildInputs = (old.buildInputs or []) ++ [sqlite];
             patches = (old.patches or []) ++ [
               ../../overlays/packages/handy-overlay-lifecycle.patch
             ];

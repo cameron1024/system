@@ -118,7 +118,7 @@
         inputsFrom = [(mkDevShell {inherit system;})];
         nativeBuildInputs = with pkgs; [pkg-config];
         packages = with pkgs; [pulseaudio]; # pactl: event-driven volume source
-        buildInputs = with pkgs; [fontconfig freetype] ++ runtimeLibs;
+        buildInputs = with pkgs; [fontconfig freetype sqlite] ++ runtimeLibs;
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
         MYSHELL_DEVSHELL = 1;
         # Built into the shell (`env!`), so it doesn't depend on what's on PATH at runtime.
