@@ -73,6 +73,7 @@ in {
         boot.loader.efi.efiSysMountPoint = "/boot";
 
         networking.hostName = "framework";
+        services.tailscale.enable = true;
 
         programs.steam.enable = true;
         programs.steam.gamescopeSession.enable = true;
@@ -104,7 +105,7 @@ in {
       ./hardware/fast.nix
       ./mt7927-bt-firmware.nix
       ../ext/bolt_scroll
-      {
+      ({config, ...}: {
         system.stateVersion = "25.05";
         services'.standardMachine.enable = true;
         services'.standardMachine.zenKernel = false;
@@ -127,10 +128,26 @@ in {
 
         networking.firewall.allowedTCPPorts = [ 8080 ];
 
+        services.tailscale.enable = true;
+        # Use ordinary OpenSSH over the tailnet, not a global port 22 rule.
+        services.openssh = {
+          enable = true;
+          openFirewall = false;
+          settings = {
+            AuthenticationMethods = "publickey";
+            PasswordAuthentication = false;
+            KbdInteractiveAuthentication = false;
+            PermitRootLogin = "no";
+            AllowUsers = ["cameron"];
+          };
+        };
+        networking.firewall.interfaces.${config.services.tailscale.interfaceName}.allowedTCPPorts =
+          config.services.openssh.ports;
+
         programs.steam.enable = true;
 
         services'.bolt-scroll.enable = true;
-      }
+      })
     ];
   };
   thinkchad = mkSystem {

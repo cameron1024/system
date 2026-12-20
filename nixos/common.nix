@@ -165,6 +165,7 @@ in {
       unixtools.ifconfig
     ];
 
+    programs._1password.enable = true;
     programs.nix-ld.enable = true;
 
     security.sudo.package = pkgs.sudo.override {withInsults = true;};

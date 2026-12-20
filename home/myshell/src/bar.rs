@@ -33,6 +33,8 @@ use gpui::ObjectFit;
 use gpui::Render;
 use gpui::Rgba;
 use gpui::ScrollDelta;
+use gpui::ScrollHandle;
+use gpui::ScrollStrategy;
 use gpui::ScrollWheelEvent;
 use gpui::Stateful;
 use gpui::TouchPhase;
@@ -302,8 +304,12 @@ pub struct Bar {
     /// ignored until scrolling stops, so one long scroll can't dismiss the rows sliding up.
     swipe_blocked: Option<Instant>,
     list_scroll: UniformListScrollHandle,
+    notification_selection: Option<i32>,
+    notification_action: Option<String>,
+    notification_action_scroll: ScrollHandle,
     /// Opened with the bell or a shortcut, rather than by hovering the toast.
     pinned: bool,
+    notification_shortcuts_inhibited: bool,
     hover_open: bool,
     /// The right section's bounds, recorded during prepaint: with the island, the contiguous
     /// liquid that keeps a hovered-open dropdown open.
@@ -346,6 +352,7 @@ pub enum ModuleAction {
 
 #[derive(Clone, Copy)]
 pub enum NotificationAction {
+    OpenDropdown(gpui::AnyWindowHandle),
     MarkAllRead,
     ToggleShowRead,
     LoadMore,
@@ -372,8 +379,12 @@ impl Bar {
 
     pub fn set_dropdown(&mut self, open: bool, cx: &mut Context<Self>) {
         self.pinned = open;
+        self.notification_selection = None;
+        self.notification_action = None;
         if !open {
             self.hover_open = false;
+        } else {
+            self.select_notification(0, cx);
         }
         self.sync_dropdown(cx);
     }
@@ -760,7 +771,11 @@ impl Bar {
             launcher_focus: cx.focus_handle(),
             launcher_keyboard: gpui::layer_shell::KeyboardInteractivity::None,
             list_scroll: UniformListScrollHandle::new(),
+            notification_selection: None,
+            notification_action: None,
+            notification_action_scroll: ScrollHandle::new(),
             pinned: false,
+            notification_shortcuts_inhibited: false,
             hover_open: false,
             section: Rc::default(),
             toast_area: None,
@@ -1000,8 +1015,6 @@ impl Bar {
             self.set_wifi(false, cx);
             self.unhover(cx);
             self.set_launcher(false, cx);
-        }
-        if self.tray_reveal.visible && self.pinned {
             let action = ModuleAction::Notifications(NotificationAction::CloseDropdown);
             let _ = self.actions.unbounded_send(action);
         }
@@ -1267,11 +1280,8 @@ impl Bar {
             self.set_launcher(false, cx);
             self.close_tray_menu(cx);
             self.unhover(cx);
-            if self.pinned {
-                let _ = self.actions.unbounded_send(ModuleAction::Notifications(
-                    NotificationAction::CloseDropdown,
-                ));
-            }
+            let action = ModuleAction::Notifications(NotificationAction::CloseDropdown);
+            let _ = self.actions.unbounded_send(action);
         }
         self.sync_outside_click(cx);
         cx.notify();
@@ -1835,11 +1845,13 @@ impl Bar {
         .cursor_pointer()
         // Open, it toggles do not disturb; closed, it opens (or, right- or super-clicked,
         // toggles do not disturb).
-        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, _| {
+        .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, _| {
             let action = if this.dropdown.visible || event.modifiers().platform {
                 ModuleAction::Notifications(NotificationAction::ToggleDoNotDisturb)
             } else {
-                ModuleAction::Click(Module::Notifications)
+                ModuleAction::Notifications(NotificationAction::OpenDropdown(
+                    window.window_handle(),
+                ))
             };
             let _ = this.actions.unbounded_send(action);
         }))
@@ -2162,7 +2174,7 @@ impl Bar {
                             self.notification_hover(id, cx),
                             ("toast", id as usize).into(),
                         )),
-                        self.notification_actions(id, cx),
+                        self.notification_actions(id, false, cx),
                     ))
                     .child(
                         div()
@@ -2201,7 +2213,12 @@ impl Bar {
     }
 
     /// The same action buttons in the toast and dropdown, without changing either card's size.
-    fn notification_actions(&self, id: i32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn notification_actions(
+        &self,
+        id: i32,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let buttons: Vec<_> = self
             .sources
             .notifications
@@ -2213,13 +2230,14 @@ impl Bar {
             .map(|(index, action)| {
                 let key = action.key.clone();
                 let label = action.label.replace('\n', " ");
+                let active = selected && self.notification_action.as_deref() == Some(&key);
                 div()
                     .id(("notification-action", index))
                     .flex_shrink_0()
                     .max_w_full()
                     .px_2()
                     .rounded(px(4.))
-                    .bg(theme::CARD)
+                    .bg(if active { theme::SELECTED } else { theme::CARD })
                     .hover(|style| style.bg(theme::SELECTED))
                     .text_size(px(12.))
                     .line_height(px(20.))
@@ -2237,6 +2255,9 @@ impl Bar {
         (!buttons.is_empty()).then(|| {
             div()
                 .id("notification-actions")
+                .when(selected, |row| {
+                    row.track_scroll(&self.notification_action_scroll)
+                })
                 .flex()
                 .gap_1()
                 .overflow_x_scroll()
@@ -2250,6 +2271,112 @@ impl Bar {
                 .children(buttons)
                 .into_any_element()
         })
+    }
+
+    fn select_notification(&mut self, index: usize, cx: &mut Context<Self>) {
+        let visible = self.sources.notifications.read(cx).visible();
+        self.notification_selection = visible.get(index).map(|entry| entry.id);
+        self.notification_action = None;
+        self.notification_action_scroll = ScrollHandle::new();
+        self.scroll_to_read = false;
+        self.scroll_tween = None;
+        if self.notification_selection.is_some() {
+            self.list_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn notification_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.prevent_default();
+        cx.stop_propagation();
+        let key = &event.keystroke;
+        if key.modifiers.control
+            || key.modifiers.alt
+            || key.modifiers.platform
+            || key.modifiers.shift
+        {
+            return;
+        }
+        if key.key == "escape" {
+            let action = ModuleAction::Notifications(NotificationAction::CloseDropdown);
+            let _ = self.actions.unbounded_send(action);
+            return;
+        }
+
+        let notifications = self.sources.notifications.read(cx);
+        let visible = notifications.visible();
+        let Some(first) = visible.first() else {
+            return;
+        };
+        let index = visible
+            .iter()
+            .position(|entry| Some(entry.id) == self.notification_selection);
+        let entry = index.map_or(first, |index| &visible[index]);
+        let id = entry.id;
+        match key.key.as_str() {
+            "up" | "k" => self.select_notification(index.unwrap_or(0).saturating_sub(1), cx),
+            "down" | "j" => {
+                let next = index.unwrap_or(0) + 1;
+                if next < visible.len() {
+                    self.select_notification(next, cx);
+                } else if notifications.wants_more() {
+                    self.sources
+                        .notifications
+                        .update(cx, |notifications, _| notifications.load_more());
+                }
+            }
+            "left" | "h" | "right" | "l" => {
+                let mut actions = notifications
+                    .actions(id)
+                    .iter()
+                    .filter(|action| action.key != DEFAULT_ACTION);
+                let current = actions.clone().position(|action| {
+                    index.is_some() && self.notification_action.as_deref() == Some(&action.key)
+                });
+                let next = if matches!(key.key.as_str(), "left" | "h") {
+                    current.and_then(|index| index.checked_sub(1))
+                } else {
+                    Some(current.map_or(0, |index| index + 1))
+                };
+                let action = next
+                    .and_then(|next| actions.nth(next))
+                    .map(|action| action.key.clone());
+                if next.is_some() && action.is_none() {
+                    return;
+                }
+                if index.is_none() {
+                    self.select_notification(0, cx);
+                }
+                self.notification_action = action;
+                if let Some(next) = next {
+                    self.notification_action_scroll.scroll_to_item(next);
+                }
+                cx.notify();
+            }
+            "enter" | "space" if !event.is_held && !entry.is_read() => {
+                let action = self.notification_action.as_deref().filter(|key| {
+                    index.is_some()
+                        && notifications
+                            .actions(id)
+                            .iter()
+                            .any(|action| action.key == *key)
+                });
+                if let Some(key) =
+                    action.or_else(|| notifications.can_click_card(id).then_some(DEFAULT_ACTION))
+                {
+                    let key = key.to_owned();
+                    self.remove(id, Some((&key, window.request_activation_token())), cx);
+                }
+            }
+            "backspace" if !entry.is_read() => self.remove(id, None, cx),
+            _ => {}
+        }
     }
 
     /// Marks an unread notification read (and optionally acts on it), animating it out. The
@@ -2304,6 +2431,15 @@ impl Bar {
                 from,
                 direction,
             });
+            if self.pinned
+                && !acted
+                && self
+                    .notification_selection
+                    .is_none_or(|selected| selected == id)
+            {
+                let len = self.sources.notifications.read(cx).visible().len();
+                self.select_notification(index.min(len.saturating_sub(1)), cx);
+            }
         }
         if acted {
             // Acting usually focuses the sender, so get out of the way.
@@ -2455,6 +2591,10 @@ impl Bar {
             .sum();
         let id = notification.id;
         let read = notification.is_read();
+        let selected = self.pinned
+            && self
+                .notification_selection
+                .map_or(index == 0, |selected| selected == id);
         // Follows a horizontal swipe in progress.
         let dragged = (self.swiping)
             .filter(|(swiped, _)| *swiped == id)
@@ -2469,8 +2609,18 @@ impl Bar {
                     ("notification", id as usize).into(),
                 )
             }),
-            self.notification_actions(id, cx),
+            self.notification_actions(id, selected, cx),
         )
+        .when(selected, |card| {
+            card.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme::MUTED),
+            )
+        })
         .absolute()
         .top(px(ROW_GAP + offset))
         .left(px(dragged))
@@ -2884,6 +3034,16 @@ impl Render for Bar {
         }
         if self.scroll_to_read {
             self.scroll_to_first_read(cx);
+        }
+        if self.pinned {
+            let visible = self.sources.notifications.read(cx).visible();
+            if !visible.is_empty()
+                && !visible
+                    .iter()
+                    .any(|entry| Some(entry.id) == self.notification_selection)
+            {
+                self.select_notification(0, cx);
+            }
         }
         if let Some(tween) = &self.scroll_tween {
             let offset = gpui::point(px(0.), px(tween.value(now)));
@@ -3303,15 +3463,13 @@ impl Render for Bar {
         div()
             .track_focus(&self.launcher_focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
+                if this.pinned {
+                    this.notification_key(event, window, cx);
+                } else if event.keystroke.key == "escape" {
                     this.set_wifi(false, cx);
                     this.set_launcher(false, cx);
                     this.close_tray_menu(cx);
                     this.unhover(cx);
-                    if this.pinned {
-                        let action = ModuleAction::Notifications(NotificationAction::CloseDropdown);
-                        let _ = this.actions.unbounded_send(action);
-                    }
                     window.blur(cx);
                     cx.stop_propagation();
                 } else if this.launcher.visible {

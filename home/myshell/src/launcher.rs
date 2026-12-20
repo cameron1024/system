@@ -8,6 +8,7 @@ mod sources;
 
 pub use sources::type_text;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -27,6 +28,9 @@ use nucleo_matcher::pattern::Pattern;
 use crate::animated_icon::Icon;
 use crate::desktop_entry;
 use crate::desktop_entry::App;
+use crate::store::Database;
+use crate::store::Store;
+use crate::store::now;
 
 /// Results shown at once; the list scrolls to keep the selection among them.
 pub const VISIBLE: usize = 8;
@@ -36,6 +40,26 @@ pub const ICON_SIZE: f32 = 28.;
 const MAX_RESULTS: usize = 200;
 /// Typing pauses this long before files and the calculator are queried.
 const DEBOUNCE: Duration = Duration::from_millis(80);
+const EMOJI_USAGE: &str = "emoji-usage";
+
+/// Each pick contributes one point, halving every week. Only the accumulated
+/// score and the time it was last updated are needed for each emoji.
+#[derive(Default)]
+struct EmojiUsage(HashMap<String, (f64, i64)>);
+
+impl EmojiUsage {
+    fn score(&self, emoji: &str, at: i64) -> f64 {
+        const WEEK: f64 = 7. * 24. * 60. * 60. * 1000.;
+        self.0.get(emoji).map_or(0., |&(score, last)| {
+            score * (-(at - last).max(0) as f64 / WEEK).exp2()
+        })
+    }
+
+    fn record(&mut self, emoji: &str, at: i64) {
+        let score = self.score(emoji, at) + 1.;
+        self.0.insert(emoji.to_owned(), (score, at));
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -222,6 +246,9 @@ pub struct Launcher {
     passwords: Vec<Entry>,
     /// Built when first opened; it never changes.
     emoji: Vec<Entry>,
+    emoji_usage: EmojiUsage,
+    store: Option<Arc<Store>>,
+    save_usage: Task<()>,
     /// The query they're for, and the results.
     files: (String, Vec<Entry>),
     calculation: (String, Option<Entry>),
@@ -243,7 +270,7 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn new() -> Self {
+    pub fn new(db: &Database) -> Self {
         Self {
             apps: Arc::default(),
             desktop: Vec::new(),
@@ -251,6 +278,13 @@ impl Launcher {
             environment: Vec::new(),
             passwords: Vec::new(),
             emoji: Vec::new(),
+            emoji_usage: EmojiUsage(
+                db.persisted(EMOJI_USAGE)
+                    .and_then(|value| serde_json::from_value(value.clone()).ok())
+                    .unwrap_or_default(),
+            ),
+            store: db.store.clone(),
+            save_usage: Task::ready(()),
             files: Default::default(),
             calculation: Default::default(),
             menu: None,
@@ -470,8 +504,22 @@ impl Launcher {
             Action::Program(path) => run(sources::run_program(&path, &arguments)),
             Action::Open(path) => run(sources::open(&path)),
             Action::Copy(text) => return copied(Box::pin(sources::copy(text))),
-            Action::Emoji(text) if copy => return copied(Box::pin(sources::copy(text))),
-            Action::Emoji(text) => return Some(Chosen::Type(text)),
+            Action::Emoji(text) => {
+                self.emoji_usage.record(&text, now());
+                if let Some(store) = self.store.clone() {
+                    let usage = self.emoji_usage.0.clone();
+                    let previous = std::mem::replace(&mut self.save_usage, Task::ready(()));
+                    self.save_usage = executor.spawn(async move {
+                        previous.await;
+                        run(store.set(EMOJI_USAGE, &serde_json::json!(usage)));
+                    });
+                }
+                return if copy {
+                    copied(Box::pin(sources::copy(text)))
+                } else {
+                    Some(Chosen::Type(text))
+                };
+            }
             Action::Password(share, item) => {
                 return copied(Box::pin(sources::copy_password(share, item)));
             }
@@ -647,7 +695,16 @@ impl Launcher {
             Mode::Passwords => vec![&self.passwords],
             Mode::Files if self.files.0 == text => vec![&self.files.1],
             Mode::Environment => vec![&self.environment],
-            Mode::Emoji => vec![&self.emoji],
+            Mode::Emoji => {
+                self.results = search_emoji(
+                    &self.emoji,
+                    &text,
+                    &self.emoji_usage,
+                    now(),
+                    &mut self.matcher,
+                );
+                return;
+            }
             Mode::Menu => vec![&self.menu_entries],
             Mode::Files | Mode::Calculator => vec![],
         };
@@ -693,5 +750,75 @@ impl Launcher {
         scored.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
         results.extend((scored.into_iter().take(MAX_RESULTS)).map(|(_, entry)| entry.clone()));
         self.results = results;
+    }
+}
+
+fn search_emoji(
+    entries: &[Entry],
+    text: &str,
+    usage: &EmojiUsage,
+    at: i64,
+    matcher: &mut Matcher,
+) -> Vec<Entry> {
+    let query = text.trim_matches(':');
+    let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+    let mut buffer = Vec::new();
+    let mut matches: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| {
+            let emoji = entry.emoji()?;
+            let shortcode = entry
+                .extra
+                .split_whitespace()
+                .any(|code| code.trim_matches(':').eq_ignore_ascii_case(query));
+            let exact = shortcode || entry.name.eq_ignore_ascii_case(query) || emoji == query;
+            let relevance = if exact || query.is_empty() {
+                0
+            } else {
+                let mut score = |s: &str| pattern.score(Utf32Str::new(s, &mut buffer), matcher);
+                score(&entry.name).map(|s| s * 2).max(score(&entry.extra))?
+            };
+            // Keep frequent fuzzy results competitive without letting them displace exact matches.
+            let rank = relevance as f64 + 32. * usage.score(emoji, at).ln_1p();
+            Some((exact, rank, entry))
+        })
+        .collect();
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+    matches
+        .into_iter()
+        .take(MAX_RESULTS)
+        .map(|(_, _, entry)| entry.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_emoji_beats_frequent_partial_matches() {
+        let entries = sources::emoji();
+        let mut usage = EmojiUsage::default();
+        for _ in 0..100 {
+            usage.record("🙄", 0);
+        }
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        for (query, expected) in [("eyes", "👀"), ("EYES:", "👀"), ("", "🙄"), ("eye", "👁️")]
+        {
+            let results = search_emoji(&entries, query, &usage, 0, &mut matcher);
+            assert_eq!(results[0].emoji(), Some(expected), "{query}");
+        }
+    }
+
+    #[test]
+    fn recent_picks_eventually_outweigh_older_favourites() {
+        let mut usage = EmojiUsage::default();
+        usage.record("👀", 0);
+        usage.record("👀", 0);
+        usage.record("🙄", 1);
+        assert!(usage.score("👀", 1) > usage.score("🙄", 1));
+        let later = 21 * 86_400_000;
+        usage.record("🙄", later);
+        assert!(usage.score("👀", later) < usage.score("🙄", later));
     }
 }

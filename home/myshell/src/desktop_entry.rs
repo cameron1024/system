@@ -285,7 +285,7 @@ pub fn spawn_in_terminal(id: &str, description: &str, arguments: &[String]) -> R
     let terminal = std::env::var("TERMINAL")
         .ok()
         .or_else(|| {
-            ["ghostty", "kitty", "alacritty", "foot", "xdg-terminal-exec"]
+            ["kitty", "ghostty", "alacritty", "foot", "xdg-terminal-exec"]
                 .into_iter()
                 .find(|terminal| executable(terminal))
                 .map(str::to_owned)

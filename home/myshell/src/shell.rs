@@ -93,7 +93,7 @@ impl Shell {
                     .unwrap_or(false);
                 Notifications::new(database.store.clone(), database.unread, do_not_disturb, cx)
             }),
-            launcher: cx.new(|_| Launcher::new()),
+            launcher: cx.new(|_| Launcher::new(db)),
         };
         cx.subscribe(
             &sources.notifications,
@@ -115,8 +115,15 @@ impl Shell {
             while let Some(action) = receiver.next().await {
                 match action {
                     ModuleAction::Click(Module::Notifications) => {
-                        let _ =
-                            this.update(cx, |shell, cx| shell.set_dropdown(!shell.dropdown, cx));
+                        let _ = this.update(cx, |shell, cx| {
+                            if shell.dropdown {
+                                shell.set_dropdown(None, cx);
+                            } else {
+                                shell.on_focused_bar(cx, |shell, bar, cx| {
+                                    shell.set_dropdown(Some(bar.into()), cx);
+                                });
+                            }
+                        });
                     }
                     ModuleAction::Notifications(action) => {
                         targets
@@ -128,12 +135,18 @@ impl Shell {
                                 NotificationAction::LoadMore => notifications.load_more(),
                                 // Mark-all-read animates, so the bar applies it directly.
                                 NotificationAction::MarkAllRead
+                                | NotificationAction::OpenDropdown(_)
                                 | NotificationAction::CloseDropdown
                                 | NotificationAction::ToggleDoNotDisturb => {}
                             });
                         match action {
+                            NotificationAction::OpenDropdown(window) => {
+                                let _ = this.update(cx, |shell, cx| {
+                                    shell.set_dropdown(Some(window), cx);
+                                });
+                            }
                             NotificationAction::CloseDropdown => {
-                                let _ = this.update(cx, |shell, cx| shell.set_dropdown(false, cx));
+                                let _ = this.update(cx, |shell, cx| shell.set_dropdown(None, cx));
                             }
                             NotificationAction::ToggleDoNotDisturb => {
                                 let _ =
@@ -316,9 +329,10 @@ impl Shell {
         }
     }
 
-    fn set_dropdown(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.dropdown = open;
+    fn set_dropdown(&mut self, window: Option<AnyWindowHandle>, cx: &mut Context<Self>) {
+        self.dropdown = window.is_some();
         for bar in &self.bars {
+            let open = window.is_some_and(|window| bar.window_id() == window.window_id());
             let _ = bar.update(cx, |bar, _, cx| bar.set_dropdown(open, cx));
         }
     }
@@ -355,7 +369,7 @@ impl Shell {
                     display_id: Some(display.id()),
                     titlebar: None,
                     focus: false,
-                    // Bars never take focus; don't apply GPUI's default 30fps inactive cap.
+                    // Bars are normally unfocused; don't apply GPUI's default 30fps inactive cap.
                     inactive_frame_interval: None,
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(0.), px(0.)),

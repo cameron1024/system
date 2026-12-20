@@ -1,6 +1,16 @@
 {
+  opts = {
+    foldenable = false;
+    foldlevel = 99;
+    foldlevelstart = 99;
+  };
+
   plugins.origami = {
     enable = true;
+    settings = {
+      autoFold.enabled = false;
+      foldKeymaps.setup = false;
+    };
     lazyLoad.enable = true;
     lazyLoad.settings.event = "BufReadPre";
     lazyLoad.settings.before.__raw = ''

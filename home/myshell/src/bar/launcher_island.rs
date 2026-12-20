@@ -86,10 +86,8 @@ impl Bar {
             self.launcher_slides = !self.bar.visible;
             self.set_wifi(false, cx);
             self.close_tray_menu(cx);
-            if self.pinned {
-                let action = ModuleAction::Notifications(NotificationAction::CloseDropdown);
-                let _ = self.actions.unbounded_send(action);
-            }
+            let action = ModuleAction::Notifications(NotificationAction::CloseDropdown);
+            let _ = self.actions.unbounded_send(action);
             if self.hover_open {
                 self.hover_open = false;
                 (self.dropdown).set(self.pinned, cx.reduce_motion(), Instant::now());
@@ -108,7 +106,11 @@ impl Bar {
     /// The launcher and password take the keyboard; other panels accept it on demand.
     pub(super) fn sync_launcher_window(&mut self, window: &mut Window, cx: &mut App) {
         use KeyboardInteractivity::*;
-        let keyboard = if self.launcher.visible || self.wifi_password.is_some() {
+        if self.notification_shortcuts_inhibited != self.pinned {
+            window.set_shortcuts_inhibited(self.pinned);
+            self.notification_shortcuts_inhibited = self.pinned;
+        }
+        let keyboard = if self.launcher.visible || self.wifi_password.is_some() || self.pinned {
             Exclusive
         } else if self.wifi.visible
             || self.tray_reveal.visible

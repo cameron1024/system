@@ -1,13 +1,15 @@
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index c03653e..2741151 100644
+index c03653e..532fdb8 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -1016,6 +1016,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1016,6 +1016,15 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn set_exclusive_zone(&self, _zone: Pixels) {}
      #[cfg(all(target_os = "linux", feature = "wayland"))]
      fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
 +    #[cfg(all(target_os = "linux", feature = "wayland"))]
 +    fn set_keyboard_interactivity(&self, _interactivity: layer_shell::KeyboardInteractivity) {}
++    #[cfg(all(target_os = "linux", feature = "wayland"))]
++    fn set_shortcuts_inhibited(&self, _inhibited: bool) {}
 +    #[cfg(all(target_os = "linux", feature = "wayland"))]
 +    fn request_activation_token(&self) -> Option<futures::channel::oneshot::Receiver<String>> {
 +        None
@@ -17,13 +19,13 @@ index c03653e..2741151 100644
      fn window_decorations(&self) -> Decorations {
          Decorations::Server
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 52d729f..c11145e 100644
+index 52d729f..e4f9cac 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -2398,6 +2398,29 @@ impl Window {
+@@ -2398,6 +2398,35 @@ impl Window {
          self.platform_window.set_exclusive_edge(edge);
      }
- 
+
 +    /// Change how a layer-shell surface receives keyboard input, e.g. to take the keyboard
 +    /// while a launcher's search field is shown. (Wayland layer-shell windows only)
 +    #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -35,7 +37,13 @@ index 52d729f..c11145e 100644
 +            .set_keyboard_interactivity(interactivity);
 +    }
 +
-+    /// Requests an XDG activation token for the latest click on this window, which another
++    /// Asks Wayland to suppress compositor shortcuts while this window has keyboard focus.
++    #[cfg(all(target_os = "linux", feature = "wayland"))]
++    pub fn set_shortcuts_inhibited(&self, inhibited: bool) {
++        self.platform_window.set_shortcuts_inhibited(inhibited);
++    }
++
++    /// Requests an XDG activation token for the latest user input, which another
 +    /// client can use to raise its own window (e.g. a notification server passing it to the app
 +    /// whose notification was clicked). None if the compositor doesn't support activation.
 +    /// (Wayland only)
@@ -51,22 +59,49 @@ index 52d729f..c11145e 100644
      pub fn start_window_resize(&self, edge: ResizeEdge) {
          if self.is_resizable {
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index 469eb44..38bd4a9 100644
+index 469eb44..bfd92fd 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
-@@ -506,6 +506,8 @@ pub(crate) enum PendingActivation {
+@@ -37,6 +37,9 @@ use wayland_client::{
+         wl_shm_pool, wl_surface,
+     },
+ };
++use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
++    zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1,
++};
+ use wayland_protocols::wp::pointer_gestures::zv1::client::{
+     zwp_pointer_gesture_pinch_v1, zwp_pointer_gestures_v1,
+ };
+@@ -208,6 +211,8 @@ fn take_startup_activation_token_from_environment() -> Option<String> {
+ pub struct Globals {
+     pub qh: QueueHandle<WaylandClientStatePtr>,
+     pub activation: Option<xdg_activation_v1::XdgActivationV1>,
++    pub shortcuts_inhibit_manager:
++        Option<zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1>,
+     pub compositor: wl_compositor::WlCompositor,
+     pub cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+     pub data_device_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+@@ -241,6 +246,7 @@ impl Globals {
+         let dialog_v = XdgWmDialogV1::interface().version;
+         Globals {
+             activation: globals.bind(&qh, 1..=1, ()).ok(),
++            shortcuts_inhibit_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             compositor: globals
+                 .bind(
+                     &qh,
+@@ -506,6 +512,8 @@ pub(crate) enum PendingActivation {
      Path(PathBuf),
      /// A window from ourselves to raise.
      Window(ObjectId),
 +    /// For the caller, e.g. to pass to another client.
 +    Token(futures::channel::oneshot::Sender<String>),
  }
- 
+
  impl WaylandClientState {
-@@ -620,6 +622,11 @@ impl WaylandClientStatePtr {
+@@ -620,6 +628,11 @@ impl WaylandClientStatePtr {
              Some(PendingActivation::Window(window));
      }
- 
+
 +    pub(crate) fn set_pending_token(&self, sender: futures::channel::oneshot::Sender<String>) {
 +        self.0.upgrade().unwrap().borrow_mut().pending_activation =
 +            Some(PendingActivation::Token(sender));
@@ -75,7 +110,16 @@ index 469eb44..38bd4a9 100644
      pub fn enable_ime(&self) {
          let client = self.get_client();
          let mut state = client.borrow_mut();
-@@ -1751,6 +1758,9 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for WaylandClie
+@@ -1508,6 +1521,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
+ }
+
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
++delegate_noop!(WaylandClientStatePtr: ignore zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1);
++delegate_noop!(WaylandClientStatePtr: ignore zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1);
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
+ delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+@@ -1751,6 +1766,9 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for WaylandClie
                  Some(PendingActivation::Path(path)) => {
                      reveal_path_internal(executor, path, Some(token))
                  }
@@ -86,10 +130,18 @@ index 469eb44..38bd4a9 100644
                      let Some(window) = get_window(&mut state, &window) else {
                          return;
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 3f2671d..1ba998d 100644
+index 3f2671d..e7cffad 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -38,7 +38,7 @@ use gpui::{
+@@ -17,6 +17,7 @@ use wayland_client::{
+     Proxy,
+     protocol::{wl_callback, wl_output, wl_seat, wl_surface},
+ };
++use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1;
+ use wayland_protocols::wp::viewporter::client::wp_viewport;
+ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1;
+ use wayland_protocols::xdg::shell::client::xdg_popup;
+@@ -38,7 +39,7 @@ use gpui::{
      PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size,
      Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
      WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
@@ -98,7 +150,7 @@ index 3f2671d..1ba998d 100644
      popup::PopupOptions,
      px, size,
  };
-@@ -107,6 +107,12 @@ pub struct WaylandWindowState {
+@@ -107,9 +108,16 @@ pub struct WaylandWindowState {
      appearance: WindowAppearance,
      blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
      viewport: Option<wp_viewport::WpViewport>,
@@ -111,10 +163,14 @@ index 3f2671d..1ba998d 100644
      outputs: HashMap<ObjectId, Output>,
      display: Option<(ObjectId, Output)>,
      globals: Globals,
-@@ -503,6 +509,20 @@ impl WaylandSurfaceState {
++    shortcuts_inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
+     renderer: WgpuRenderer,
+     bounds: Bounds<Pixels>,
+     scale: f32,
+@@ -503,6 +511,20 @@ impl WaylandSurfaceState {
          }
      }
- 
+
 +    fn set_keyboard_interactivity(&self, interactivity: KeyboardInteractivity) -> bool {
 +        if let WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) =
 +            self
@@ -132,19 +188,31 @@ index 3f2671d..1ba998d 100644
      fn destroy(&mut self) {
          match self {
              WaylandSurfaceState::Xdg(WaylandXdgSurfaceState {
-@@ -606,6 +626,8 @@ impl WaylandWindowState {
+@@ -606,7 +628,10 @@ impl WaylandWindowState {
              app_id: options.app_id,
              blur: None,
              viewport,
 +            pending_viewport: None,
 +            viewport_destination: None,
              globals,
++            shortcuts_inhibitor: None,
              outputs: HashMap::default(),
              display: None,
-@@ -1130,12 +1152,16 @@ impl WaylandWindowStatePtr {
+             renderer,
+@@ -768,6 +793,9 @@ impl Drop for WaylandWindow {
+         let client = state.client.clone();
+
+         state.renderer.destroy();
++        if let Some(inhibitor) = state.shortcuts_inhibitor.take() {
++            inhibitor.destroy();
++        }
+
+         // Destroy blur first, this has no dependencies.
+         if let Some(blur) = &state.blur {
+@@ -1130,12 +1158,16 @@ impl WaylandWindowStatePtr {
              .map(|v| f32::from(v) as i32)
              .map_size(|v| if v <= 0 { 1 } else { v });
- 
+
 -            state.surface_state.set_geometry(
 -                window_geometry.origin.x,
 -                window_geometry.origin.y,
@@ -161,13 +229,13 @@ index 3f2671d..1ba998d 100644
 +                    window_geometry.size.height,
 +                );
 +            }
- 
+
              let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
              drop(state);
-@@ -1493,12 +1519,10 @@ impl WaylandWindowStatePtr {
+@@ -1493,12 +1525,10 @@ impl WaylandWindowStatePtr {
              self.callbacks.borrow_mut().resize = Some(fun);
          }
- 
+
 -        {
 -            let state = self.state.borrow();
 -            if let Some(viewport) = &state.viewport {
@@ -180,11 +248,11 @@ index 3f2671d..1ba998d 100644
 +                Some((f32::from(size.width) as i32, f32::from(size.height) as i32));
          }
      }
- 
-@@ -1704,6 +1728,20 @@ impl PlatformWindow for WaylandWindow {
+
+@@ -1704,6 +1734,20 @@ impl PlatformWindow for WaylandWindow {
              return;
          }
- 
+
 +        // Layer-shell sizes are requests: opposite anchors let the compositor choose the width.
 +        // Wait for its configure instead of asynchronously applying a possibly stale requested
 +        // size after that configure has already supplied the actual dimensions.
@@ -202,27 +270,28 @@ index 3f2671d..1ba998d 100644
          // Keep window geometry consistent with configure handling. On Wayland, window geometry is
          // surface-local: resizing should not attempt to translate the window; the compositor
          // controls placement. We also account for client-side decoration insets and tiling.
-@@ -1803,6 +1841,19 @@ impl PlatformWindow for WaylandWindow {
+@@ -1803,6 +1847,20 @@ impl PlatformWindow for WaylandWindow {
          }
      }
- 
+
 +    fn request_activation_token(&self) -> Option<futures::channel::oneshot::Receiver<String>> {
 +        let state = self.borrow();
 +        let activation = state.globals.activation.as_ref()?;
 +        let (sender, receiver) = futures::channel::oneshot::channel();
 +        state.client.set_pending_token(sender);
 +        let token = activation.get_activation_token(&state.globals.qh, ());
-+        let serial = state.client.get_serial(SerialKind::MousePress);
-+        token.set_serial(serial.as_raw(), &state.globals.seat);
++        let mouse = state.client.get_serial(SerialKind::MousePress).as_raw();
++        let key = state.client.get_serial(SerialKind::KeyPress).as_raw();
++        token.set_serial(mouse.max(key), &state.globals.seat);
 +        token.set_surface(&state.surface);
 +        token.commit();
 +        Some(receiver)
 +    }
 +
      fn request_attention(&self) {}
- 
+
      fn is_active(&self) -> bool {
-@@ -1965,10 +2016,28 @@ impl PlatformWindow for WaylandWindow {
+@@ -1965,10 +2023,28 @@ impl PlatformWindow for WaylandWindow {
              let callback = state.surface.frame(&state.globals.qh, state.surface.id());
              state.pending_frame_callback = Some(callback);
          }
@@ -251,10 +320,10 @@ index 3f2671d..1ba998d 100644
              state.presentation = state.presentation.failed();
              self.0.frame_loop.set(FrameLoop::PresentationFailed);
          }
-@@ -2049,6 +2118,19 @@ impl PlatformWindow for WaylandWindow {
+@@ -2049,6 +2125,37 @@ impl PlatformWindow for WaylandWindow {
          }
      }
- 
+
 +    fn set_keyboard_interactivity(&self, interactivity: KeyboardInteractivity) {
 +        let state = self.borrow();
 +        if state
@@ -267,6 +336,24 @@ index 3f2671d..1ba998d 100644
 +        }
 +    }
 +
++
++    fn set_shortcuts_inhibited(&self, inhibited: bool) {
++        let mut state = self.borrow_mut();
++        if inhibited {
++            if state.shortcuts_inhibitor.is_none()
++                && let Some(manager) = &state.globals.shortcuts_inhibit_manager
++            {
++                state.shortcuts_inhibitor = Some(manager.inhibit_shortcuts(
++                    &state.surface,
++                    &state.globals.seat,
++                    &state.globals.qh,
++                    (),
++                ));
++            }
++        } else if let Some(inhibitor) = state.shortcuts_inhibitor.take() {
++            inhibitor.destroy();
++        }
++    }
 +
      fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
          let state = self.borrow();

@@ -6,6 +6,7 @@
   home.packages = with pkgs;
     [
       rustup
+      kache
 
       cargo-info
       cargo-dist
@@ -50,6 +51,8 @@
 
   home.sessionVariables = {
     "RUST_BACKTRACE" = 1;
+    # Cache local Cargo builds without rewriting Cargo's user config.
+    RUSTC_WRAPPER = lib.getExe pkgs.kache;
   };
 
   home.shellAliases = {
