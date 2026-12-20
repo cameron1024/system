@@ -83,6 +83,7 @@ with lib; {
             scale ${toString scale}
             transform "normal"
             position x=${toString position.x} y=${toString position.y}
+            variable-refresh-rate
         }
       '';
       displaysConfig = map formatDisplay nixosConfig.services'.desktop.displays or [];

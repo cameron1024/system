@@ -23,7 +23,6 @@ in
     ./one-password.nix
 
     ./power-menu.nix
-    ./waybar
     ./walker.nix
     ./sherlock.nix
     ./rofi
@@ -52,8 +51,6 @@ in
   config = mkIf config.services'.desktop.enable {
     gtk'.enable = true;
 
-    programs'.waybar.enable = true;
-    programs'.waybar.enableNiriIntegration = true;
     programs'.rofi.enable = true;
     programs'.departure.enable = true;
 

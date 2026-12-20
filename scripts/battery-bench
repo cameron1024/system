@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Measure whole-laptop battery use on Linux. Unplug first and keep brightness fixed.
+
+  scripts/battery-bench sample --duration 120
+  scripts/battery-bench compare-profiles
+  scripts/battery-bench compare-refresh
+  scripts/battery-bench compare-bluetooth
+  scripts/battery-bench run -- cargo build --release
+  scripts/battery-bench suspend
+
+Comparisons temporarily change one setting, then restore it. Keep the workload
+the same across legs. For long tests use systemd-inhibit --what=idle before
+the command to avoid automatic sleep. Don't inhibit the suspend test, which
+sleeps immediately; wake the machine manually and stay unplugged throughout.
+"""
+
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import time
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True, timeout=10).strip()
+
+
+def number(path):
+    return int(path.read_text())
+
+
+class Battery:
+    def __init__(self):
+        self.path = next(Path("/sys/class/power_supply").glob("BAT*"), None)
+        if not self.path:
+            raise ValueError("No laptop battery found")
+        self.check()
+        self.has_energy = (self.path / "energy_now").exists()
+        # Use a fixed nominal voltage for charge deltas, not voltage under load.
+        self.scale = 1e-6 if self.has_energy else number(self.path / "voltage_min_design") / 1e12
+        self.full = self.scale * number(
+            self.path / ("energy_full" if self.has_energy else "charge_full")
+        )
+
+    def check(self):
+        if (self.path / "status").read_text().strip() != "Discharging":
+            raise ValueError("Battery isn't discharging; unplug before testing")
+
+    def energy(self):
+        return self.scale * number(self.path / ("energy_now" if self.has_energy else "charge_now"))
+
+    def watts(self):
+        self.check()
+        if (self.path / "power_now").exists():
+            return number(self.path / "power_now") / 1e6
+        return number(self.path / "current_now") * number(self.path / "voltage_now") / 1e12
+
+
+def counters():
+    # Cumulative counters include short-lived children that a process poll misses.
+    values = {}
+    for line in Path("/proc/stat").read_text().splitlines():
+        if line.startswith("cpu "):
+            fields = list(map(int, line.split()[1:]))
+            values["CPU"] = sum(fields[i] for i in (0, 1, 2, 5, 6, 7)) / os.sysconf("SC_CLK_TCK")
+        elif line.startswith("processes "):
+            values["tasks"] = int(line.split()[1])
+    for path in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/cpuidle/state*/time"):
+        name = (path.parent / "name").read_text().strip()
+        values[name] = values.get(name, 0) + number(path) / 1e6
+    return values
+
+
+def process_times():
+    times = {}
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            name, data = path.read_text().rsplit(")", 1)
+        except (FileNotFoundError, PermissionError):
+            continue
+        fields = data.split()
+        # PID and start time identify a process even if its name changes.
+        times[path.parent.name, fields[19]] = (
+            name.split("(", 1)[1], int(fields[11]) + int(fields[12])
+        )
+    return times
+
+
+def report_cpu(before, processes, elapsed):
+    after = counters()
+    cpu = (after["CPU"] - before["CPU"]) / elapsed
+    print(f"  CPU {cpu:.2f} cores, {after['tasks'] - before['tasks']} new tasks")
+    for name in sorted((before.keys() & after.keys()) - {"CPU", "tasks"}):
+        fraction = (after[name] - before[name]) / (elapsed * os.cpu_count())
+        print(f"  {name}: {fraction:.1%} of CPU time")
+    ticks = Counter()
+    for key, (name, total) in process_times().items():
+        ticks[name] += total - processes.get(key, (None, 0))[1]
+    print("  Top processes still running (% of one core):")
+    for name, count in ticks.most_common(6):
+        if count:
+            print(f"    {name}: {count / os.sysconf('SC_CLK_TCK') / elapsed:.1%}")
+
+
+def report_failures(start):
+    # Restart loops can be invisible in both endpoint process snapshots.
+    if not shutil.which("journalctl"):
+        return
+    try:
+        lines = output("journalctl", "--since", f"@{start:.6f}", "-o", "cat",
+                       "--no-pager", "--quiet", "_COMM=systemd",
+                       "--grep", r"\.service: Failed with result")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:  # journalctl returns 1 for no matches
+            print("  Could not check service failures", file=sys.stderr)
+        return
+    for service, count in Counter(line.split(":")[0] for line in lines.splitlines()).most_common(5):
+        print(f"  {service}: {count} failures")
+
+
+def describe_settings():
+    for path in Path("/sys/class/backlight").glob("*"):
+        fraction = number(path / "brightness") / number(path / "max_brightness")
+        print(f"  {path.name}: {fraction:.0%} brightness")
+    if shutil.which("powerprofilesctl"):
+        print("  Profile:", output("powerprofilesctl", "get"))
+    if os.getenv("NIRI_SOCKET") and shutil.which("niri"):
+        try:
+            active, _ = panel()
+        except (KeyError, ValueError, subprocess.SubprocessError):
+            print("  Internal panel inactive or unavailable")
+        else:
+            print(f"  Panel: {active['width']}x{active['height']} @ {active['refresh_rate'] / 1000:g} Hz")
+
+
+def sample(battery, label, duration, command=None):
+    describe_settings()
+    gpu = next(Path("/sys/class/drm").glob("card*/device/gpu_busy_percent"), None)
+    busy = []
+    clocks = []
+    processes = process_times()
+    before = counters()
+    watts = battery.watts()
+    wall_start = time.time()
+    start = last = time.monotonic()
+    boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+    joules = 0
+    proc = subprocess.Popen(command) if command else None
+    try:
+        while True:
+            if proc:
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+                done = proc.returncode is not None
+            else:
+                time.sleep(min(1, max(0, start + duration - last)))
+                done = time.monotonic() - start >= duration
+            current = battery.watts()
+            now = time.monotonic()
+            joules += (current + watts) * (now - last) / 2
+            watts, last = current, now
+            if gpu:
+                busy.append(number(gpu))
+                clock = gpu.parent / "pp_dpm_sclk"
+                if clock.exists():
+                    clocks.extend(line.split()[1] for line in clock.read_text().splitlines()
+                                  if line.endswith("*"))
+            if done:
+                break
+    finally:
+        # Don't abandon a build if the battery stops discharging mid-run.
+        if proc and proc.poll() is None:
+            proc.wait()
+    elapsed = now - start
+    if time.clock_gettime(time.CLOCK_BOOTTIME) - boot - elapsed > 1:
+        raise ValueError("System slept during measurement; discard this run")
+    avg = joules / elapsed
+    print(f"{label}: {elapsed:.1f}s, {avg:.2f} W, {joules / 3600:.4f} Wh", flush=True)
+    if elapsed < 10:
+        print("  Too short for a reliable battery reading; repeat with a longer workload.")
+    if busy:
+        print(f"  GPU {statistics.mean(busy):.1f}% busy")
+    if clocks:
+        print(f"  Most frequent GPU clock: {statistics.mode(clocks)}")
+    if elapsed >= 1:
+        report_cpu(before, processes, elapsed)
+        report_failures(wall_start)
+    if proc:
+        sys.exit(proc.returncode if proc.returncode >= 0 else 128 - proc.returncode)
+    return avg
+
+
+def suspend(battery):
+    stats = Path("/sys/power/suspend_stats")
+    successes = number(stats / "success")
+    energy = battery.energy()
+    start = time.clock_gettime(time.CLOCK_BOOTTIME)
+    print("Suspending now. Wake manually, preferably after several hours.", flush=True)
+    subprocess.run(["systemctl", "suspend"], check=True)
+    # systemctl may return as soon as the job is queued.
+    for _ in range(60):
+        if number(stats / "success") > successes:
+            break
+        time.sleep(1)
+    else:
+        raise ValueError("No successful suspend recorded")
+    time.sleep(3)  # let the battery gauge update after resume
+    battery.check()
+    elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) - start
+    used = energy - battery.energy()
+    print(f"{elapsed / 3600:.2f} h, {used:.3f} Wh ({100 * used / battery.full:.2f}%), "
+          f"{used * 3600 / elapsed:.3f} W including transitions")
+    if (stats / "last_hw_sleep").exists():
+        hardware = number(stats / "last_hw_sleep") / 1e6
+        print(f"Hardware sleep: {hardware:.1f}s ({hardware / elapsed:.1%} of interval)")
+    irq = Path("/sys/power/pm_wakeup_irq")
+    if irq.exists() and irq.read_text().strip():
+        print(f"Wake IRQ: {irq.read_text().strip()}")
+    if elapsed < 1800 or used <= 0:
+        print("Short sleep or insufficient gauge change; repeat overnight.")
+
+
+def panel():
+    info = json.loads(output("niri", "msg", "-j", "outputs"))["eDP-1"]
+    modes = info["modes"]
+    if info["current_mode"] is None:
+        raise ValueError("Internal panel is off")
+    active = modes[info["current_mode"]]
+    rates = [m["refresh_rate"] for m in modes
+             if (m["width"], m["height"]) == (active["width"], active["height"])]
+    return active, rates
+
+
+def bluetooth():
+    for line in output("bluetoothctl", "show").splitlines():
+        if line.strip().startswith("Powered:"):
+            return "on" if line.split()[-1] == "yes" else "off"
+    raise ValueError("Bluetooth controller not found")
+
+
+def compare(battery, args):
+    if args.test == "compare-profiles":
+        original = output("powerprofilesctl", "get")
+        choices = ["performance", "balanced", "power-saver"]
+
+        def change(value):
+            output("powerprofilesctl", "set", value)
+            if output("powerprofilesctl", "get") != value:
+                raise ValueError("Power profile change failed")
+
+    elif args.test == "compare-refresh":
+        active, rates = panel()
+        original = active["refresh_rate"]
+        choices = [min(rates), max(rates)]
+        if choices[0] == choices[1]:
+            raise ValueError("No alternative refresh rate at this resolution")
+
+        def change(value):
+            mode = f"{active['width']}x{active['height']}@{value / 1000:.3f}"
+            output("niri", "msg", "output", "eDP-1", "mode", mode)
+            time.sleep(1)
+            if panel()[0]["refresh_rate"] != value:
+                raise ValueError("Panel mode change failed")
+
+    else:
+        original = bluetooth()
+        choices = ["on", "off"]
+        if output("bluetoothctl", "devices", "Connected"):
+            raise ValueError("Disconnect Bluetooth devices before comparing")
+
+        def change(value):
+            output("bluetoothctl", "power", value)
+            if bluetooth() != value:
+                raise ValueError("Bluetooth power change failed")
+
+    def measure(value):
+        label = f"{value / 1000:g} Hz" if args.test == "compare-refresh" else value
+        print(f"Testing {label} after {args.settle}s settling", flush=True)
+        time.sleep(args.settle)
+        return label, sample(battery, label, args.duration)
+
+    results = [measure(original)]
+    try:
+        for value in choices:
+            if value != original:
+                change(value)
+                results.append(measure(value))
+    finally:
+        change(original)
+    results.append(measure(original))
+    baseline = (results[0][1] + results[-1][1]) / 2
+    print(f"Baseline drift: {results[-1][1] - results[0][1]:+.2f} W")
+    for label, watts in results[1:-1]:
+        print(f"{label} vs {results[0][0]}: {watts - baseline:+.2f} W")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    tests = parser.add_subparsers(dest="test", required=True)
+    tests.add_parser("suspend")
+    tests.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
+    for name in ("sample", "compare-profiles", "compare-refresh", "compare-bluetooth"):
+        test = tests.add_parser(name)
+        test.add_argument("--duration", type=int, default=60, help="seconds per measurement")
+        if name != "sample":
+            test.add_argument("--settle", type=int, default=10)
+    args = parser.parse_args()
+    if getattr(args, "duration", 1) <= 0 or getattr(args, "settle", 0) < 0:
+        parser.error("duration must be positive and settle nonnegative")
+    battery = Battery()
+    if args.test == "suspend":
+        suspend(battery)
+    elif args.test == "run":
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        if not command:
+            parser.error("expected run -- COMMAND ...")
+        sample(battery, "command", None, command)
+    elif args.test == "sample":
+        sample(battery, "sample", args.duration)
+    else:
+        compare(battery, args)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit(f"battery-bench: {error}")

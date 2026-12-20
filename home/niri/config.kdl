@@ -326,14 +326,12 @@ layout {
 // See the binds section below for more spawn examples.
 
 spawn-at-startup "handy"
-spawn-at-startup "waybar"
 spawn-at-startup "awww-daemon"
 // Re-applies the current wallpaper when a monitor is hotplugged, so new
 // monitors get a background automatically.
 spawn-at-startup "wallpaper-hotplug.sh"
 spawn-at-startup "xwayland-satellite"
 spawn-at-startup "blueman-applet"
-spawn-at-startup "swayosd-server"
 spawn-at-startup "wayscriber" "--daemon"
 
 environment {
@@ -646,16 +644,6 @@ binds {
     // You can also use a shell. Do this if you need pipes, multiple commands, etc.
     // Note: the entire command goes as a single argument in the end.
     // Mod+T { spawn "bash" "-c" "notify-send hello && exec alacritty"; }
-
-    // Example volume keys mappings for PipeWire & WirePlumber.
-    // The allow-when-locked=true property makes them work even when the session is locked.
-    // XF86AudioRaiseVolume  allow-when-locked=true { spawn "swayosd-client" "--output-volume" "raise"; }
-    // XF86AudioLowerVolume  allow-when-locked=true { spawn "swayosd-client" "--output-volume" "lower"; }
-    // XF86AudioMute         allow-when-locked=true { spawn "swayosd-client" "--output-volume" "mute-toggle"; }
-    // XF86AudioMicMute      allow-when-locked=true { spawn "swayosd-client" "--input-volume" "mute-toggle"; }
-    // XF86MonBrightnessUp   allow-when-locked=true { spawn "swayosd-client" "--brightness" "raise"; }
-    // XF86MonBrightnessDown allow-when-locked=true { spawn "swayosd-client" "--brightness" "lower"; }
-
 
     // Open/close the Overview: a zoomed-out view of workspaces and windows.
     // You can also move the mouse into the top-left hot corner,

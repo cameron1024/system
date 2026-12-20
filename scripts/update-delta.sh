@@ -38,21 +38,19 @@ sync_repo "$TRUNK_REPO"
 echo "==> Updating trunk pin"
 nix run .#update -- trunk
 
-echo "==> Building stable and trunk"
-if ! nix build --no-link "$STABLE_REPO#delta" "$TRUNK_REPO#delta-trunk"; then
-    echo "==> Build failed, leaving profiles unchanged" >&2
-    exit 1
-fi
-
-echo "==> Builds succeeded, installing launchers"
-TRUNK_PACKAGE="$(nix path-info "$TRUNK_REPO#delta-trunk")"
-STABLE_PACKAGE="$(nix path-info "$STABLE_REPO#delta")"
-LAUNCHERS="$(nix build --no-link --print-out-paths --impure --expr "
+# The trunk package owns Claude ACP and its runtime dependencies. Stable's
+# delta-nix flake does not yet expose the withClaudeAgent override.
+echo "==> Building stable and trunk (with Claude ACP)"
+if ! LAUNCHERS="$(nix build --no-link --print-out-paths --impure --expr "
     let
-      flake = builtins.getFlake (toString $TRUNK_REPO);
-      pkgs = import flake.inputs.nixpkgs { system = builtins.currentSystem; };
-      trunk = builtins.storePath \"$TRUNK_PACKAGE\";
-      stable = builtins.storePath \"$STABLE_PACKAGE\";
+      trunkFlake = builtins.getFlake (toString $TRUNK_REPO);
+      stableFlake = builtins.getFlake (toString $STABLE_REPO);
+      system = builtins.currentSystem;
+      pkgs = import trunkFlake.inputs.nixpkgs { inherit system; };
+      trunk = trunkFlake.packages.\${system}.delta-trunk.override {
+        withClaudeAgent = true;
+      };
+      stable = stableFlake.packages.\${system}.delta;
     in pkgs.runCommand \"delta-launchers\" {} ''
       mkdir -p \$out/bin
       ln -s \${trunk}/bin/delta \$out/bin/delta
@@ -65,7 +63,12 @@ LAUNCHERS="$(nix build --no-link --print-out-paths --impure --expr "
         done
       done
     ''
-")"
+")"; then
+    echo "==> Build failed, leaving profiles unchanged" >&2
+    exit 1
+fi
+
+echo "==> Builds succeeded, installing launchers"
 
 # Replace packages installed by previous versions of this script with one
 # conflict-free launcher package in the normal, already-on-PATH Nix profile.
@@ -95,6 +98,7 @@ NEW_STABLE_VERSION="$(version_or_missing delta-stable)"
 NEW_TRUNK_VERSION="$(version_or_missing delta)"
 
 echo "==> Done"
+echo "Restart Delta, enable Claude Agent under Settings > LLM Providers > Agent Connections, and sign in."
 if [ "$OLD_STABLE_VERSION" = "$NEW_STABLE_VERSION" ]; then
     echo "stable already on latest version: $NEW_STABLE_VERSION"
 else

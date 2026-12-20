@@ -63,7 +63,7 @@ in {
     modules = [
       # inputs.nixos-hardware.nixosModules.framework-amd-ai-300-series
       ./hardware/framework.nix
-      {
+      ({lib, ...}: {
         system.stateVersion = "25.05";
         services'.standardMachine.enable = true;
         services'.standardMachine.zenKernel = false;
@@ -74,6 +74,9 @@ in {
 
         networking.hostName = "framework";
         services.tailscale.enable = true;
+        programs.coolercontrol.enable = lib.mkForce false;
+        services.snap.enable = lib.mkForce false;
+        services.postgresql.enable = lib.mkForce false;
 
         programs.steam.enable = true;
         programs.steam.gamescopeSession.enable = true;
@@ -89,7 +92,7 @@ in {
               refreshRate = 143.985;
             })
         ];
-      }
+      })
     ];
   };
   fast = mkSystem {
