@@ -6,8 +6,8 @@ if [ "$#" -ne 0 ]; then
     exit 2
 fi
 
-TRUNK_REPO="${DELTA_NIX_LINUX_PATH:-/home/cameron/work/delta-nix-linux}"
-STABLE_REPO="${DELTA_NIX_PATH:-/home/cameron/work/delta-nix}"
+TRUNK_REPO="${DELTA_NIX_LINUX_PATH:-$HOME/work/delta-nix-linux}"
+STABLE_REPO="${DELTA_NIX_PATH:-$HOME/work/delta-nix}"
 
 version_or_missing() {
     if command -v "$1" >/dev/null 2>&1; then
@@ -18,25 +18,21 @@ version_or_missing() {
 }
 
 sync_repo() {
-    cd "$1"
-    echo "==> [$1] Discarding local changes"
-    git reset --hard
-    git clean -fd
-    echo "==> [$1] Switching to main and pulling"
-    git switch main
-    git fetch
-    git pull
+    if [[ "$(git -C "$1" branch --show-current)" != main ]] ||
+        ! git -C "$1" diff --quiet HEAD --; then
+        echo "==> [$1] Expected a clean main branch; refusing to discard changes" >&2
+        return 1
+    fi
+    echo "==> [$1] Updating release pin"
+    git -C "$1" pull --ff-only origin main
 }
 
 OLD_STABLE_VERSION="$(version_or_missing delta-stable)"
 OLD_TRUNK_VERSION="$(version_or_missing delta)"
 
-# Stable pins are published upstream in delta-nix; pulling is enough.
+# Both channels publish releases.json in CI. Trunk no longer has an update app.
 sync_repo "$STABLE_REPO"
-
 sync_repo "$TRUNK_REPO"
-echo "==> Updating trunk pin"
-nix run .#update -- trunk
 
 # The trunk package owns Claude ACP and its runtime dependencies. Stable's
 # delta-nix flake does not yet expose the withClaudeAgent override.
