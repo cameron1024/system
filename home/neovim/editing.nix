@@ -9,7 +9,7 @@ in {
     inherit enable;
     lazyLoad.enable = true;
     lazyLoad.settings.event = "BufReadPost";
-    settings.debounce_delay = 10;
+    settings.debounce_delay = 500;
   };
   plugins.nvim-autopairs = {
     inherit enable lazyLoad;

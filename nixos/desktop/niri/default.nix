@@ -22,6 +22,7 @@ with lib; {
     '';
 
     programs.niri.enable = true;
+    programs.niri.package = inputs.niri.packages.${pkgs.stdenv.hostPlatform.system}.niri;
     programs.niri.useNautilus = true;
 
     xdg.portal.config.niri = {

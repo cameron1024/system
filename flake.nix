@@ -13,6 +13,9 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
+    # Paired press/release bindings aren't in niri 26.04.
+    niri.url = "github:niri-wm/niri/main";
+    niri.inputs.nixpkgs.follows = "nixpkgs";
 
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
 
