@@ -1,8 +1,8 @@
 {
   lib,
-  rustPlatform,
+  craneLib,
+  nativeRust,
   fetchFromGitHub,
-  runCommand,
   applyPatches,
   pkg-config,
   makeWrapper,
@@ -13,6 +13,7 @@
   libxkbcommon,
   vulkan-loader,
   pulseaudio,
+  pipewire,
   libqalculate,
   wtype,
 }: let
@@ -24,45 +25,38 @@
       rev = manifest.dependencies.gpui.rev;
       hash = "sha256-Gd+7KpOH2wbfimdA7oAJrFMfxPCmFiVs8fOGLhrxlkY=";
     };
-    patches = map (name: ./patches + "/${name}")
+    patches =
+      map (name: ./patches + "/${name}")
       (builtins.filter (lib.hasSuffix ".patch") (builtins.attrNames (builtins.readDir ./patches)));
   };
-  source = lib.cleanSourceWith {
-    src = ./.;
-    filter = path: type:
-      !(builtins.elem (builtins.baseNameOf path) ["target" "vendor" "__pycache__" ".git"]);
-  };
-  # Cargo's local GPUI patches must exist before dependency vendoring as well as compilation.
-  src = runCommand "myshell-source" {} ''
-    cp -r ${source} $out
-    chmod u+w $out
-    mkdir -p $out/vendor
-    ln -s ${zed} $out/vendor/zed
-  '';
   runtimeLibs = [wayland libxkbcommon vulkan-loader];
-in
-  rustPlatform.buildRustPackage {
-    pname = "myshell";
-    inherit (manifest.package) version;
-    inherit src;
-    cargoLock = {
-      lockFile = ./Cargo.lock;
-      outputHashes = {
-        "async-process-2.5.0" = "sha256-Y37QTr6sjayv+JjGz00v0AMLQtsix1nH1lNKmky+6bU=";
-        "async-task-4.7.1" = "sha256-+ee4Mqd/Uj8Ki3Vjo6U9gtpZnuFeJtji5kgH3u3IBrA=";
-        "calloop-0.14.3" = "sha256-5lWGGm6Wehf3RNFnhll0hMlUCXeVFHeoyHN4pbMS9zQ=";
-        "wasm_thread-0.3.3" = "sha256-+lRLCIk0S6Y5ORYjDKsYYHia2FtoSoh+rWkQh7mnPBE=";
-        "zed-font-kit-0.14.1-zed" = "sha256-KXygi0olNQi5yM8eaJVykNDtbPMDjT+cWPBF8UrtXR4=";
-      };
+  commonArgs = {
+    src = lib.fileset.toSource {
+      root = ./.;
+      fileset = lib.fileset.unions [./Cargo.toml ./Cargo.lock ./build.rs ./src ./assets ./migrations];
     };
-    nativeBuildInputs = [pkg-config makeWrapper];
-    buildInputs = [fontconfig freetype sqlite] ++ runtimeLibs;
-    MYSHELL_QALC = "${libqalculate}/bin/qalc";
-    MYSHELL_WTYPE = "${wtype}/bin/wtype";
-    postFixup = ''
-      wrapProgram $out/bin/myshell \
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
-        --prefix PATH : ${lib.makeBinPath [pulseaudio]}
+    # Link the real path dependencies after Crane has stubbed out myshell's sources.
+    postPatch = ''
+      mkdir -p vendor
+      ln -s ${zed} vendor/zed
     '';
-    meta.mainProgram = "myshell";
-  }
+    strictDeps = true;
+    nativeBuildInputs = [pkg-config];
+    buildInputs = [fontconfig freetype sqlite] ++ runtimeLibs;
+  };
+  # Both phases need identical target-cpu flags for Cargo to reuse the artifacts.
+  cargoArtifacts = nativeRust (craneLib.buildDepsOnly commonArgs);
+in
+  nativeRust (craneLib.buildPackage (commonArgs
+    // {
+      inherit cargoArtifacts;
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [makeWrapper];
+      MYSHELL_QALC = "${libqalculate}/bin/qalc";
+      MYSHELL_WTYPE = "${wtype}/bin/wtype";
+      postFixup = ''
+        wrapProgram $out/bin/myshell \
+          --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
+          --prefix PATH : ${lib.makeBinPath [pulseaudio pipewire]}
+      '';
+      meta.mainProgram = "myshell";
+    }))

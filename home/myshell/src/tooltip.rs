@@ -169,6 +169,21 @@ pub fn static_tooltip(
     }
 }
 
+/// The dashboard has room to place a tooltip next to the pointer in its own surface.
+pub fn popup_tooltip(
+    text: impl Into<SharedString>,
+    accent: Rgba,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| {
+        cx.new(|_| StaticTooltip {
+            text: text.clone(),
+            accent,
+        })
+        .into()
+    }
+}
+
 struct StaticTooltip {
     text: SharedString,
     accent: Rgba,
@@ -192,7 +207,7 @@ pub fn tooltip(text: impl Into<SharedString>, accent: Rgba) -> Div {
         .border_color(accent)
         .bg(theme::palette::BG0)
         .text_color(theme::FOREGROUND)
-        .font_family("Josefin Sans")
+        .font_family(crate::theme::FONT)
         .text_size(px(14.))
         .whitespace_nowrap()
         .child(text)

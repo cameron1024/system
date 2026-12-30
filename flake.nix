@@ -120,7 +120,7 @@
       pkgs.mkShell {
         inputsFrom = [(mkDevShell {inherit system;})];
         nativeBuildInputs = with pkgs; [pkg-config];
-        packages = with pkgs; [pulseaudio]; # pactl: event-driven volume source
+        packages = with pkgs; [pulseaudio pipewire]; # pactl and pw-dump
         buildInputs = with pkgs; [fontconfig freetype sqlite] ++ runtimeLibs;
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
         MYSHELL_DEVSHELL = 1;

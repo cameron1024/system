@@ -2,7 +2,9 @@
 //! A source may use a timer when its underlying data requires one (e.g. the clock).
 
 pub mod battery;
+pub mod bluetooth;
 pub mod brightness;
+pub mod camera;
 pub mod clock;
 pub mod power_profile;
 pub mod system;
@@ -25,6 +27,34 @@ use crate::store::Database;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Keys and scrolling move between the same stops as pointer input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Adjustment {
+    Steps(i32),
+    Position(u32),
+}
+
+impl Adjustment {
+    const STEP: u32 = 10;
+    const INTERVALS: u32 = 100 / Self::STEP;
+
+    pub fn at_fraction(fraction: f32) -> Self {
+        Self::Position((fraction.clamp(0., 1.) * Self::INTERVALS as f32).round() as u32)
+    }
+
+    fn apply(self, current: u32) -> u32 {
+        // An external mixer can leave us between stops. Move to the next one
+        // in the requested direction rather than preserving that offset.
+        let position = match self {
+            Self::Steps(0) => return current,
+            Self::Steps(n) if n < 0 => current.div_ceil(Self::STEP).saturating_add_signed(n),
+            Self::Steps(n) => (current / Self::STEP).saturating_add_signed(n),
+            Self::Position(index) => index,
+        };
+        position.min(Self::INTERVALS) * Self::STEP
+    }
+}
 
 pub trait DataSource: Send + 'static {
     type Value: Clone + PartialEq + Send + 'static;
@@ -301,7 +331,22 @@ impl<S: DataSource> Data<S> {
 
 #[cfg(test)]
 mod tests {
+    use super::Adjustment;
     use super::State;
+
+    #[test]
+    fn levels_snap_to_tens_and_clamp_at_both_ends() {
+        assert_eq!(Adjustment::Steps(1).apply(54), 60);
+        assert_eq!(Adjustment::Steps(-1).apply(54), 50);
+        assert_eq!(Adjustment::Steps(-2).apply(60), 40);
+        assert_eq!(Adjustment::Steps(2).apply(90), 100);
+        assert_eq!(Adjustment::Steps(-1).apply(0), 0);
+        let positions = [-0.1, 0.44, 0.45, 0.99, 1.2];
+        assert_eq!(
+            positions.map(|x| Adjustment::at_fraction(x).apply(0)),
+            [0, 40, 50, 100, 100]
+        );
+    }
 
     #[test]
     fn follows_external_changes_when_idle() {

@@ -16,6 +16,8 @@ mod liquid;
 mod niri;
 mod notifications;
 mod outside_click;
+mod popup;
+mod power_history;
 mod profile_icon;
 mod reveal;
 mod scaled;
@@ -26,6 +28,7 @@ mod theme;
 mod tooltip;
 mod tray;
 mod volume_button;
+mod wayland;
 mod wifi_password;
 
 use futures::StreamExt;
@@ -55,7 +58,10 @@ fn main() {
                 }
                 let database = database.await;
                 let shell = cx.new(|cx| Shell::new(database, cx));
-                shell.update(cx, |shell, cx| shell.show_bars(cx));
+                let popup_mode = std::env::var("MYSHELL_POPUP").as_deref() == Ok("1");
+                if !popup_mode {
+                    shell.update(cx, |shell, cx| shell.show_bars(cx));
+                }
 
                 // Retain the connection and shell for the entire application lifetime.
                 let _connection = match shortcuts::listen(sender).await {

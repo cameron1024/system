@@ -46,7 +46,7 @@ impl WifiNetwork {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WifiState {
     pub enabled: bool,
     pub ssid: Option<String>,
@@ -57,13 +57,14 @@ pub struct WifiState {
 
 impl Data<Wifi> {
     pub fn toggle_enabled(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some(mut target) = self.state.target.clone() else {
-            return;
-        };
-        target.enabled = !target.enabled;
-        let enabled = target.enabled;
+        // A disappearing AP can invalidate a snapshot. A click on the dimmed
+        // control should still request power on, never toggle blindly to off.
+        let enabled = !self.state.target.as_ref().is_some_and(|s| s.enabled);
         self.request(
-            target,
+            WifiState {
+                enabled,
+                ..Default::default()
+            },
             async move {
                 let connection = zbus::Connection::system().await?;
                 properties(&connection, PATH)
@@ -178,9 +179,7 @@ async fn read(connection: &zbus::Connection) -> Result<WifiState> {
     let enabled = bool::try_from(root.get(DESTINATION.try_into()?, "WirelessEnabled").await?)?;
     let mut state = WifiState {
         enabled,
-        ssid: None,
-        current: None,
-        networks: Vec::new(),
+        ..Default::default()
     };
     if !enabled {
         return Ok(state);

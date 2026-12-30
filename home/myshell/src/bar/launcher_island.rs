@@ -175,11 +175,22 @@ impl Bar {
     }
 
     pub(super) fn launcher_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "enter" {
+            // Shift-Enter copies an emoji, rather than typing it.
+            self.launch(None, event.keystroke.modifiers.shift, cx);
+            cx.stop_propagation();
+        } else {
+            Launcher::edit(&self.sources.launcher, event, cx);
+        }
+    }
+}
+
+impl Launcher {
+    pub fn edit(launcher: &Entity<Self>, event: &KeyDownEvent, cx: &mut App) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let (control, shift) = (modifiers.control, modifiers.shift);
-        let launcher = self.sources.launcher.clone();
-        let with = |cx: &mut Context<Self>, f: &dyn Fn(&mut Launcher, &mut Context<Launcher>)| {
+        let with = |cx: &mut App, f: &dyn Fn(&mut Launcher, &mut Context<Launcher>)| {
             launcher.update(cx, |launcher, cx| f(launcher, cx))
         };
         let (back, forward) = if control {
@@ -188,8 +199,6 @@ impl Bar {
             (Motion::Left, Motion::Right)
         };
         match (keystroke.key.as_str(), control) {
-            // Shift-Enter copies an emoji, rather than typing it.
-            ("enter", _) => self.launch(None, shift, cx),
             // Ctrl-h/j/k/l are the arrow keys, as in vim.
             ("h", true) => with(cx, &|l, cx| l.move_to(Motion::Left, shift, cx)),
             ("l", true) => with(cx, &|l, cx| l.move_to(Motion::Right, shift, cx)),
@@ -232,7 +241,9 @@ impl Bar {
         }
         cx.stop_propagation();
     }
+}
 
+impl Bar {
     /// How far it's grown: with its reveal, or (if it slides down whole) fully, until gone.
     fn launcher_expand(&self) -> f32 {
         match (self.launcher_slides, self.launcher.hidden()) {
@@ -377,9 +388,18 @@ impl Bar {
                 })
                 .map(IntoElement::into_any_element)
         } else {
-            let selector = div().flex().items_center().gap_1().children(
-                Mode::SELECTABLE.map(|option| self.launcher_mode(option, option == mode, cx)),
-            );
+            let selector = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(Mode::SELECTABLE.map(|option| {
+                    option
+                        .selector_button(&self.sources.launcher, option == mode)
+                        .hoverable_tooltip(static_tooltip(
+                            option.tooltip().into(),
+                            theme::CLOCK_ACCENT,
+                        ))
+                }));
             Some(selector.into_any_element())
         };
         // Anywhere else along the top closes it.
@@ -478,20 +498,26 @@ impl Bar {
                 }
             })
     }
+}
 
-    /// A mode in the selector, which switches to it (keeping what's typed).
-    fn launcher_mode(&self, mode: Mode, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let tooltip = match mode.prefix() {
-            Some(prefix) => format!("{} ({prefix})", mode.name()),
-            None => mode.name().to_owned(),
-        };
+impl Mode {
+    pub fn tooltip(self) -> String {
+        match self.prefix() {
+            Some(prefix) => format!("{} ({prefix})", self.name()),
+            None => self.name().to_owned(),
+        }
+    }
+
+    /// A mode in either selector, which switches to it (keeping what's typed).
+    pub fn selector_button(self, launcher: &Entity<Launcher>, selected: bool) -> Stateful<Div> {
+        let launcher = launcher.clone();
         let color = if selected {
             theme::CLOCK_ACCENT
         } else {
             theme::MUTED
         };
         div()
-            .id(("launcher-mode", mode as usize))
+            .id(("launcher-mode", self as usize))
             .relative()
             .size(px(crate::bar_module::HEIGHT))
             .flex()
@@ -501,22 +527,24 @@ impl Bar {
             .cursor_pointer()
             .child(background("background").selected(selected))
             .child(tinted("icon", color, move |color| {
-                static_icon(mode.icon(), color)
+                static_icon(self.icon(), color)
             }))
-            .hoverable_tooltip(static_tooltip(tooltip.into(), theme::CLOCK_ACCENT))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(move |_, _, cx| {
                 // Not the header's, which closes the launcher.
                 cx.stop_propagation();
-                (this.sources.launcher).update(cx, |launcher, cx| launcher.set_mode(mode, cx))
-            }))
+                launcher.update(cx, |launcher, cx| launcher.set_mode(self, cx))
+            })
     }
+}
 
-    fn launcher_body(&self, cx: &mut Context<Self>) -> Div {
-        let launcher = self.sources.launcher.read(cx);
-        let query = launcher.query.clone();
-        let (mode, _) = launcher.mode();
-        let selection = launcher.selection();
-        let caret_first = launcher.cursor == selection.start;
+impl Launcher {
+    pub fn search_field(&self, focused: bool) -> Div {
+        let (query, selection, mode) = if focused {
+            (self.query.as_str(), self.selection(), self.mode().0)
+        } else {
+            ("", 0..0, Mode::Auto)
+        };
+        let caret_first = !focused || self.cursor == selection.start;
         let caret = || {
             div()
                 .w(px(1.5))
@@ -530,7 +558,7 @@ impl Bar {
                 .text_color(theme::FOREGROUND)
                 .child(query[range].to_owned())
         };
-        let search = div()
+        div()
             .h(px(SEARCH_HEIGHT))
             .flex_shrink_0()
             .px_3()
@@ -549,7 +577,9 @@ impl Bar {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(text(0..selection.start))
-                    .when(caret_first, |field| field.child(caret()))
+                    .when(caret_first, |field| {
+                        field.child(caret().opacity(if focused { 1. } else { 0. }))
+                    })
                     .when(!selection.is_empty(), |field| {
                         field.child(
                             text(selection.clone())
@@ -562,7 +592,15 @@ impl Bar {
                     .when(query.is_empty(), |field| {
                         field.child(div().text_color(theme::MUTED).child(mode.placeholder()))
                     }),
-            );
+            )
+    }
+}
+
+impl Bar {
+    fn launcher_body(&self, cx: &mut Context<Self>) -> Div {
+        let launcher = self.sources.launcher.read(cx);
+        let (mode, _) = launcher.mode();
+        let search = launcher.search_field(true);
         let results: Vec<(usize, Entry)> = (launcher.results().iter().enumerate())
             .skip(launcher.scroll)
             .take(VISIBLE)
@@ -600,17 +638,11 @@ impl Bar {
             }))
             .children(empty)
     }
+}
 
-    fn launcher_result(
-        &self,
-        index: usize,
-        entry: &Entry,
-        selected: bool,
-        // In auto mode, each result shows which mode it's from.
-        tagged: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let initial: String = (entry.name.chars().next())
+impl Entry {
+    pub fn result_icon(&self) -> AnyElement {
+        let initial: String = (self.name.chars().next())
             .map_or_else(String::new, |initial| initial.to_uppercase().collect());
         let letter = move || {
             div()
@@ -626,7 +658,7 @@ impl Bar {
                 .child(initial.clone())
                 .into_any_element()
         };
-        let icon = match (&entry.icon, entry.mode) {
+        match (&self.icon, self.mode) {
             (_, Mode::Emoji) => div()
                 .size(px(ICON_SIZE))
                 .flex_shrink_0()
@@ -635,7 +667,7 @@ impl Bar {
                 .justify_center()
                 .font_family("Noto Color Emoji")
                 .text_size(px(22.))
-                .child(entry.emoji().unwrap_or_default().to_owned())
+                .child(self.emoji().unwrap_or_default().to_owned())
                 .into_any_element(),
             (Some(icon), _) => img(gpui::ImageSource::Render(icon.clone()))
                 .size(px(ICON_SIZE))
@@ -651,7 +683,20 @@ impl Bar {
                 .justify_center()
                 .child(static_icon(mode.icon(), theme::MUTED))
                 .into_any_element(),
-        };
+        }
+    }
+}
+
+impl Bar {
+    fn launcher_result(
+        &self,
+        index: usize,
+        entry: &Entry,
+        selected: bool,
+        // In auto mode, each result shows which mode it's from.
+        tagged: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         div()
             .id(("launcher-result", index))
             .h(px(RESULT_HEIGHT))
@@ -664,7 +709,7 @@ impl Bar {
             .cursor_pointer()
             .relative()
             .child(background("background").selected(selected).radius(px(8.)))
-            .child(icon)
+            .child(entry.result_icon())
             .child(
                 div()
                     .flex_1()

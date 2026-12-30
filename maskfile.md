@@ -33,7 +33,7 @@ sudo nixos-rebuild switch --flake .#"$(hostname)" "$@"
 
 ### myshell run [cargo_args]
 
-> Run the shell; pass additional Cargo arguments as one quoted string after `--`
+> Run the popup layout (set `MYSHELL_POPUP=0` for the bar); pass additional Cargo arguments as one quoted string after `--`
 
 **OPTIONS**
 * release
@@ -50,6 +50,7 @@ import os
 from pathlib import Path
 
 script = Path(os.environ["MASKFILE_DIR"]) / "home/myshell/dev.py"
+os.environ.setdefault("MYSHELL_POPUP", "1")
 os.execvp("python3", ["python3", str(script), "run"])
 ```
 

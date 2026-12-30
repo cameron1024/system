@@ -12,7 +12,6 @@ use super::DataSource;
 use super::Result;
 
 const BACKLIGHT: &str = "/sys/class/backlight";
-const STEP: i32 = 10;
 const PRESETS: [u32; 4] = [10, 30, 70, 100];
 
 pub struct Brightness {
@@ -39,19 +38,11 @@ pub struct BrightnessState {
 impl Data<Brightness> {
     pub fn change_brightness(
         &mut self,
-        steps: i32,
+        change: super::Adjustment,
         changed: mpsc::UnboundedSender<()>,
         cx: &mut gpui::Context<Self>,
     ) {
-        self.set_brightness(
-            |percent| {
-                percent
-                    .saturating_add_signed(steps.saturating_mul(STEP))
-                    .min(100)
-            },
-            changed,
-            cx,
-        );
+        self.set_brightness(|percent| change.apply(percent), changed, cx);
     }
 
     /// Moves to the next preset above the current value, wrapping to the lowest.
@@ -72,7 +63,11 @@ impl Data<Brightness> {
         let Some(mut target) = self.state.target.clone() else {
             return;
         };
-        target.percent = percent(target.percent);
+        let percent = percent(target.percent);
+        if percent == target.percent {
+            return;
+        }
+        target.percent = percent;
         let value = to_raw(target.percent, target.max);
         let device = target.device.clone();
         self.request(

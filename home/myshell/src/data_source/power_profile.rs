@@ -22,6 +22,15 @@ pub enum Profile {
 }
 
 impl Profile {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Performance => "Performance",
+            Self::PowerSaver => "Power saver",
+            Self::Balanced => "Balanced",
+            Self::Unknown(name) => name,
+        }
+    }
+
     fn next(&self) -> Self {
         match self {
             Self::PowerSaver => Self::Balanced,

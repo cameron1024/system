@@ -16,7 +16,7 @@ use crate::theme;
 use crate::tooltip::below_bar;
 use crate::tooltip::tooltip;
 
-fn icon(profile: Option<&Profile>) -> Icon {
+pub fn icon(profile: Option<&Profile>) -> Icon {
     match profile {
         Some(Profile::Performance) => Icon::Rocket,
         Some(Profile::PowerSaver) => Icon::Leaf,
@@ -62,21 +62,20 @@ impl Render for ProfileIcon {
     }
 }
 
+pub fn label(data: &Data<PowerProfile>) -> &str {
+    match data.state.target.as_ref() {
+        Some(profile) => profile.label(),
+        None if data.error.is_some() => "Power unavailable",
+        None => "Power …",
+    }
+}
+
 struct ProfileTooltip {
     source: Entity<Data<PowerProfile>>,
 }
 
 impl Render for ProfileTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let data = self.source.read(cx);
-        let label = match data.state.target.as_ref() {
-            Some(Profile::Performance) => "Performance",
-            Some(Profile::PowerSaver) => "Power saver",
-            Some(Profile::Balanced) => "Balanced",
-            Some(Profile::Unknown(name)) => name.as_str(),
-            None if data.error.is_some() => "Power unavailable",
-            None => "Power …",
-        };
-        tooltip(label.to_owned(), theme::POWER_ACCENT)
+        tooltip(label(self.source.read(cx)).to_owned(), theme::POWER_ACCENT)
     }
 }

@@ -90,6 +90,7 @@ impl Tween {
 pub struct Reveal {
     pub visible: bool,
     started: Instant,
+    duration: Duration,
     from: f32,
     from_linear: f32,
     animating: bool,
@@ -100,10 +101,15 @@ impl Reveal {
         Self {
             visible,
             started: now,
+            duration: DURATION,
             from: if visible { 1. } else { 0. },
             from_linear: if visible { 1. } else { 0. },
             animating: false,
         }
+    }
+
+    pub fn with_duration(self, duration: Duration) -> Self {
+        Self { duration, ..self }
     }
 
     /// Returns false if already heading towards `visible`. Reversals start from the current
@@ -115,6 +121,7 @@ impl Reveal {
         *self = Self {
             visible,
             started: now,
+            duration: self.duration,
             from: self.progress(now),
             from_linear: self.linear(now),
             animating: !reduce_motion,
@@ -123,7 +130,7 @@ impl Reveal {
     }
 
     pub fn settle(&mut self, now: Instant) {
-        if self.animating && now.saturating_duration_since(self.started) >= DURATION {
+        if self.animating && now.saturating_duration_since(self.started) >= self.duration {
             self.animating = false;
         }
     }
@@ -142,7 +149,8 @@ impl Reveal {
         if !self.animating {
             return to;
         }
-        let t = now.saturating_duration_since(self.started).as_secs_f32() / DURATION.as_secs_f32();
+        let t =
+            now.saturating_duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32();
         // Exponential ease-out: a snappy start, then a short settling tail.
         let eased = if t >= 1. { 1. } else { 1. - (-10. * t).exp2() };
         self.from + (to - self.from) * eased
@@ -154,7 +162,8 @@ impl Reveal {
         if !self.animating {
             return to;
         }
-        let t = now.saturating_duration_since(self.started).as_secs_f32() / DURATION.as_secs_f32();
+        let t =
+            now.saturating_duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32();
         self.from_linear + (to - self.from_linear) * t.min(1.)
     }
 }

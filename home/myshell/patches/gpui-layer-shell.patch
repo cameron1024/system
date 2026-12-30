@@ -130,7 +130,7 @@ index 469eb44..bfd92fd 100644
                      let Some(window) = get_window(&mut state, &window) else {
                          return;
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 3f2671d..e7cffad 100644
+index 3f2671d..c6dc0ad 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -17,6 +17,7 @@ use wayland_client::{
@@ -167,7 +167,23 @@ index 3f2671d..e7cffad 100644
      renderer: WgpuRenderer,
      bounds: Bounds<Pixels>,
      scale: f32,
-@@ -503,6 +511,20 @@ impl WaylandSurfaceState {
+@@ -169,7 +177,14 @@ impl WaylandSurfaceState {
+
+             let width = f32::from(params.bounds.size.width);
+             let height = f32::from(params.bounds.size.height);
+-            layer_surface.set_size(width as u32, height as u32);
++            // For an all-edge layer, let the compositor supply the logical output
++            // size. wl_output's integer scale can underestimate it on fractional
++            // displays. Keep GPUI's initial viewport nonzero until configure.
++            if options.anchor == Anchor::all() {
++                layer_surface.set_size(0, 0);
++            } else {
++                layer_surface.set_size(width as u32, height as u32);
++            }
+
+             layer_surface.set_anchor(super::layer_shell::wayland_anchor(options.anchor));
+             layer_surface.set_keyboard_interactivity(
+@@ -503,6 +518,20 @@ impl WaylandSurfaceState {
          }
      }
 
@@ -188,7 +204,7 @@ index 3f2671d..e7cffad 100644
      fn destroy(&mut self) {
          match self {
              WaylandSurfaceState::Xdg(WaylandXdgSurfaceState {
-@@ -606,7 +628,10 @@ impl WaylandWindowState {
+@@ -606,7 +635,10 @@ impl WaylandWindowState {
              app_id: options.app_id,
              blur: None,
              viewport,
@@ -199,7 +215,7 @@ index 3f2671d..e7cffad 100644
              outputs: HashMap::default(),
              display: None,
              renderer,
-@@ -768,6 +793,9 @@ impl Drop for WaylandWindow {
+@@ -768,6 +800,9 @@ impl Drop for WaylandWindow {
          let client = state.client.clone();
 
          state.renderer.destroy();
@@ -209,7 +225,7 @@ index 3f2671d..e7cffad 100644
 
          // Destroy blur first, this has no dependencies.
          if let Some(blur) = &state.blur {
-@@ -1130,12 +1158,16 @@ impl WaylandWindowStatePtr {
+@@ -1130,12 +1165,16 @@ impl WaylandWindowStatePtr {
              .map(|v| f32::from(v) as i32)
              .map_size(|v| if v <= 0 { 1 } else { v });
 
@@ -232,7 +248,7 @@ index 3f2671d..e7cffad 100644
 
              let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
              drop(state);
-@@ -1493,12 +1525,10 @@ impl WaylandWindowStatePtr {
+@@ -1493,12 +1532,10 @@ impl WaylandWindowStatePtr {
              self.callbacks.borrow_mut().resize = Some(fun);
          }
 
@@ -249,7 +265,7 @@ index 3f2671d..e7cffad 100644
          }
      }
 
-@@ -1704,6 +1734,20 @@ impl PlatformWindow for WaylandWindow {
+@@ -1704,6 +1741,20 @@ impl PlatformWindow for WaylandWindow {
              return;
          }
 
@@ -270,7 +286,7 @@ index 3f2671d..e7cffad 100644
          // Keep window geometry consistent with configure handling. On Wayland, window geometry is
          // surface-local: resizing should not attempt to translate the window; the compositor
          // controls placement. We also account for client-side decoration insets and tiling.
-@@ -1803,6 +1847,20 @@ impl PlatformWindow for WaylandWindow {
+@@ -1803,6 +1854,20 @@ impl PlatformWindow for WaylandWindow {
          }
      }
 
@@ -291,7 +307,7 @@ index 3f2671d..e7cffad 100644
      fn request_attention(&self) {}
 
      fn is_active(&self) -> bool {
-@@ -1965,10 +2023,28 @@ impl PlatformWindow for WaylandWindow {
+@@ -1965,10 +2030,28 @@ impl PlatformWindow for WaylandWindow {
              let callback = state.surface.frame(&state.globals.qh, state.surface.id());
              state.pending_frame_callback = Some(callback);
          }
@@ -320,7 +336,7 @@ index 3f2671d..e7cffad 100644
              state.presentation = state.presentation.failed();
              self.0.frame_loop.set(FrameLoop::PresentationFailed);
          }
-@@ -2049,6 +2125,37 @@ impl PlatformWindow for WaylandWindow {
+@@ -2049,6 +2132,37 @@ impl PlatformWindow for WaylandWindow {
          }
      }
 

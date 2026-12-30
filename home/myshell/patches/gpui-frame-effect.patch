@@ -1,0 +1,249 @@
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index ea0f5d7..ea6efd7 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -39,6 +39,8 @@ impl From<bool> for PaddedBool32 {
+ #[derive(Default)]
+ #[expect(missing_docs)]
+ pub struct Scene {
++    /// Whole-frame zoom, opacity, blur, perspective and pivot.
++    pub frame_effect: Option<[[f32; 4]; 2]>,
+     pub(crate) paint_operations: Vec<PaintOperation>,
+     primitive_bounds: BoundsTree<ScaledPixels>,
+     layer_stack: Vec<DrawOrder>,
+@@ -55,6 +57,7 @@ pub struct Scene {
+ #[expect(missing_docs)]
+ impl Scene {
+     pub fn clear(&mut self) {
++        self.frame_effect = None;
+         self.paint_operations.clear();
+         self.primitive_bounds.clear();
+         self.layer_stack.clear();
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index e4f9cac..7554b92 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -2796,6 +2796,22 @@ impl Window {
+         self.viewport_size
+     }
+ 
++    /// Transform this frame around a logical pivot without reflowing the layout.
++    pub fn set_frame_effect(
++        &mut self,
++        scale: f32,
++        opacity: f32,
++        blur: Pixels,
++        perspective: [f32; 2],
++        pivot: Point<Pixels>,
++    ) {
++        let factor = self.scale_factor();
++        self.next_frame.scene.frame_effect = Some([
++            [scale, opacity, f32::from(blur) * factor, 0.],
++            [perspective[0], perspective[1], f32::from(pivot.x) * factor, f32::from(pivot.y) * factor],
++        ]);
++    }
++
+     /// Returns the platform's visible viewport in window-local logical pixels.
+     ///
+     /// Unlike `viewport_size`, this can shrink or move when the keyboard opens.
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+index 8387528..782504c 100644
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -180,6 +180,7 @@ enum InstanceData {
+ 
+ /// GPU resources that must be dropped together during device recovery.
+ struct WgpuResources {
++    frame_effect: Option<FrameEffect>,
+     device: Arc<wgpu::Device>,
+     queue: Arc<wgpu::Queue>,
+     pipelines: WgpuPipelines,
+@@ -203,6 +204,7 @@ struct CachedTextureBindGroup {
+ 
+ impl WgpuResources {
+     fn invalidate_intermediate_textures(&mut self) {
++        self.frame_effect = None;
+         self.path_intermediate_texture = None;
+         self.path_intermediate_view = None;
+         self.path_msaa_texture = None;
+@@ -210,6 +212,122 @@ impl WgpuResources {
+     }
+ }
+ 
++struct FrameEffect {
++    view: wgpu::TextureView,
++    pipeline: wgpu::RenderPipeline,
++    params: wgpu::Buffer,
++    bindings: wgpu::BindGroup,
++}
++
++impl FrameEffect {
++    fn new(resources: &WgpuResources, target: &wgpu::TextureView) -> Self {
++        let device = &resources.device;
++        let texture = target.texture();
++        let format = texture.format();
++        let (_, view) = WgpuRendererCore::create_path_intermediate(
++            device,
++            format,
++            texture.width(),
++            texture.height(),
++        );
++        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++            label: Some("frame_effect"),
++            source: wgpu::ShaderSource::Wgsl(r#"
++                @group(0) @binding(0) var image: texture_2d<f32>;
++                @group(0) @binding(1) var linear_sampler: sampler;
++                struct Effect {
++                    frame: vec4f,
++                    plane: vec4f,
++                }
++                @group(0) @binding(2) var<uniform> effect: Effect;
++
++                @vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
++                    let xy = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
++                    return vec4f(xy[i], 0, 1);
++                }
++
++                @fragment fn fragment(@builtin(position) pos: vec4f) -> @location(0) vec4f {
++                    let size = vec2f(textureDimensions(image));
++                    let params = effect.frame;
++                    let pivot = effect.plane.zw;
++                    // Let the center drift slightly toward the raised edge.
++                    let translation = size * effect.plane.xy * 0.12;
++                    let delta = pos.xy - pivot - translation;
++                    // Inverse projection of a plane whose depth varies across the card.
++                    let depth = params.x + dot(delta / size, effect.plane.xy);
++                    let uv = (pivot + delta / max(depth, 0.001)) / size;
++                    // Clamp-to-edge would otherwise extend the panel into the margins.
++                    if any(uv < vec2f(0)) || any(uv > vec2f(1)) { return vec4f(0); }
++                    if params.z == 0.0 {
++                        return textureSampleLevel(image, linear_sampler, uv, 0) * params.y;
++                    }
++                    let step = params.z / size;
++                    var sum = vec4f(0);
++                    for (var y = -1; y <= 1; y++) {
++                        for (var x = -1; x <= 1; x++) {
++                            let weight = (2 - abs(x)) * (2 - abs(y));
++                            let offset = vec2f(f32(x), f32(y)) * step;
++                            sum += f32(weight) * textureSampleLevel(image, linear_sampler, uv + offset, 0);
++                        }
++                    }
++                    return sum * (params.y / 16.0);
++                }
++            "#.into()),
++        });
++        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++            label: Some("frame_effect"),
++            layout: None,
++            vertex: wgpu::VertexState {
++                module: &shader,
++                entry_point: None,
++                buffers: &[],
++                compilation_options: Default::default(),
++            },
++            fragment: Some(wgpu::FragmentState {
++                module: &shader,
++                entry_point: None,
++                targets: &[Some(format.into())],
++                compilation_options: Default::default(),
++            }),
++            primitive: Default::default(),
++            depth_stencil: None,
++            multisample: Default::default(),
++            multiview_mask: None,
++            cache: None,
++        });
++        let params = device.create_buffer(&wgpu::BufferDescriptor {
++            label: Some("frame_effect_params"),
++            size: 32,
++            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
++            mapped_at_creation: false,
++        });
++        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("frame_effect"),
++            layout: &pipeline.get_bind_group_layout(0),
++            entries: &[
++                wgpu::BindGroupEntry {
++                    binding: 0,
++                    resource: wgpu::BindingResource::TextureView(&view),
++                },
++                wgpu::BindGroupEntry {
++                    binding: 1,
++                    resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler),
++                },
++                wgpu::BindGroupEntry {
++                    binding: 2,
++                    resource: params.as_entire_binding(),
++                },
++            ],
++        });
++        Self {
++            view,
++            pipeline,
++            params,
++            bindings,
++        }
++    }
++}
++
+ struct WgpuRendererCore {
+     resources: WgpuResources,
+     atlas: Arc<WgpuAtlas>,
+@@ -1339,6 +1457,7 @@ impl WgpuRendererCore {
+ 
+         Self {
+             resources: WgpuResources {
++                frame_effect: None,
+                 device,
+                 queue,
+                 pipelines,
+@@ -1505,6 +1624,23 @@ impl WgpuRendererCore {
+                     label: Some("main_encoder"),
+                 });
+ 
++        let output = frame_view;
++        let effect_view = scene.frame_effect.map(|params| {
++            let resources = &mut self.resources;
++            if resources
++                .frame_effect
++                .as_ref()
++                .is_none_or(|effect| effect.view.texture().size() != output.texture().size())
++            {
++                resources.frame_effect = Some(FrameEffect::new(resources, output));
++            }
++            let effect = resources.frame_effect.as_ref().unwrap();
++            resources
++                .queue
++                .write_buffer(&effect.params, 0, bytemuck::bytes_of(&params));
++            effect.view.clone()
++        });
++        let frame_view = effect_view.as_ref().unwrap_or(output);
+         {
+             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                 label: Some("main_pass"),
+@@ -1616,6 +1752,25 @@ impl WgpuRendererCore {
+             }
+         }
+ 
++        if effect_view.is_some() {
++            let effect = self.resources.frame_effect.as_ref().unwrap();
++            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                label: Some("frame_effect"),
++                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                    view: output,
++                    resolve_target: None,
++                    ops: wgpu::Operations {
++                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
++                        store: wgpu::StoreOp::Store,
++                    },
++                    depth_slice: None,
++                })],
++                ..Default::default()
++            });
++            pass.set_pipeline(&effect.pipeline);
++            pass.set_bind_group(0, &effect.bindings, &[]);
++            pass.draw(0..3, 0..1);
++        }
+         let submission = self
+             .resources()
+             .queue

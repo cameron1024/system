@@ -5,17 +5,22 @@ use gpui::AppContext;
 use gpui::Bounds;
 use gpui::Context;
 use gpui::Entity;
+use gpui::IntoElement;
+use gpui::Render;
 use gpui::Task;
+use gpui::Window;
 use gpui::WindowBackgroundAppearance;
 use gpui::WindowBounds;
 use gpui::WindowHandle;
 use gpui::WindowKind;
 use gpui::WindowOptions;
+use gpui::div;
 use gpui::layer_shell::Anchor;
 use gpui::layer_shell::KeyboardInteractivity;
 use gpui::layer_shell::Layer;
 use gpui::layer_shell::LayerShellOptions;
 use gpui::point;
+use gpui::prelude::*;
 use gpui::px;
 use gpui::size;
 
@@ -25,13 +30,18 @@ use crate::bar::NotificationAction;
 use crate::bar::{self};
 use crate::bar_module::Module;
 use crate::caffeine::Caffeine;
+use crate::data_source::Adjustment;
 use crate::data_source::Data;
 use crate::data_source::battery::Battery;
+use crate::data_source::bluetooth::Bluetooth;
 use crate::data_source::brightness::Brightness;
+use crate::data_source::camera::Camera;
 use crate::data_source::clock::Clock;
 use crate::data_source::power_profile::PowerProfile;
 use crate::data_source::system::System;
 use crate::data_source::tray::Tray;
+use crate::data_source::volume::Audio;
+use crate::data_source::volume::Microphone;
 use crate::data_source::volume::Volume;
 use crate::data_source::wifi::Wifi;
 use crate::launcher::Launcher;
@@ -39,17 +49,60 @@ use crate::launcher::Mode;
 use crate::notifications::Arrived;
 use crate::notifications::DO_NOT_DISTURB_KEY;
 use crate::notifications::Notifications;
+use crate::popup::Popup;
+use crate::popup::View;
+use crate::power_history::PowerHistory;
 use crate::shortcuts::Command;
 use crate::store::Database;
+
+// Keyboard-opened layers have no mouse serial for a Wayland popup grab.
+// Map a dimmed click target below the card on each output instead.
+// Keeping it separate keeps the animated shader at card size.
+pub(super) struct Backdrop {
+    shell: gpui::WeakEntity<Shell>,
+    dim: crate::reveal::Tween,
+}
+
+impl Backdrop {
+    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.set_input_region(Some(&[]));
+        self.dim.set(0., std::time::Instant::now());
+        cx.notify();
+    }
+}
+
+impl Render for Backdrop {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let shell = self.shell.clone();
+        let now = std::time::Instant::now();
+        if self.dim.animating(now) {
+            window.request_animation_frame();
+        }
+        div()
+            .size_full()
+            .bg(gpui::black().opacity(self.dim.value(now)))
+            .capture_any_mouse_down(move |_, _, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    if let Some(handle) = shell.popup.take() {
+                        let _ = handle.update(cx, Popup::dismiss);
+                    }
+                });
+            })
+    }
+}
 
 /// Shared by every bar, so each source runs once regardless of the number of displays.
 #[derive(Clone)]
 pub struct Sources {
     pub clock: Entity<Data<Clock>>,
     pub power: Entity<Data<PowerProfile>>,
+    pub history: Entity<PowerHistory>,
     pub system: Entity<Data<System>>,
     pub volume: Entity<Data<Volume>>,
+    pub microphone: Entity<Data<Microphone>>,
+    pub camera: Entity<Data<Camera>>,
     pub wifi: Entity<Data<Wifi>>,
+    pub bluetooth: Entity<Data<Bluetooth>>,
     pub brightness: Entity<Data<Brightness>>,
     pub battery: Entity<Data<Battery>>,
     pub tray: Entity<Data<Tray>>,
@@ -61,6 +114,8 @@ pub struct Sources {
 pub struct Shell {
     sources: Sources,
     bars: Vec<WindowHandle<Bar>>,
+    popup: Option<WindowHandle<Popup>>,
+    level_popup: Option<WindowHandle<Popup>>,
     /// Each bar's display's UUID, which GPUI derives from its Wayland output name.
     bar_displays: Vec<Option<uuid::Uuid>>,
     visible: bool,
@@ -77,14 +132,22 @@ impl Shell {
     pub fn new(database: Database, cx: &mut Context<Self>) -> Self {
         let db = &database;
         let (brightness, brightness_changed) = Brightness::new();
+        let clock = cx.new(|cx| Data::new(Clock, db, cx));
+        let power = cx.new(|cx| Data::new(PowerProfile, db, cx));
+        let battery = cx.new(|cx| Data::new(Battery, db, cx));
+        let system = cx.new(|cx| Data::new(System, db, cx));
         let sources = Sources {
-            clock: cx.new(|cx| Data::new(Clock, db, cx)),
-            power: cx.new(|cx| Data::new(PowerProfile, db, cx)),
-            system: cx.new(|cx| Data::new(System, db, cx)),
-            volume: cx.new(|cx| Data::new(Volume, db, cx)),
+            history: cx.new(|cx| PowerHistory::new(&clock, &power, &battery, &system, cx)),
+            clock,
+            power,
+            system,
+            volume: cx.new(|cx| Data::new(Audio, db, cx)),
+            microphone: cx.new(|cx| Data::new(Audio, db, cx)),
+            camera: cx.new(|cx| Data::new(Camera, db, cx)),
             wifi: cx.new(|cx| Data::new(Wifi, db, cx)),
+            bluetooth: cx.new(|cx| Data::new(Bluetooth, db, cx)),
             brightness: cx.new(|cx| Data::new(brightness, db, cx)),
-            battery: cx.new(|cx| Data::new(Battery, db, cx)),
+            battery,
             tray: cx.new(|cx| Data::new(Tray, db, cx)),
             caffeine: cx.new(|_| Caffeine::default()),
             notifications: cx.new(|cx| {
@@ -164,10 +227,20 @@ impl Shell {
                     ModuleAction::Click(Module::Volume) => {
                         targets.volume.update(cx, |data, cx| data.toggle_mute(cx));
                     }
-                    ModuleAction::Adjust(Module::Volume, steps) => {
+                    ModuleAction::Click(Module::Microphone) => {
+                        targets
+                            .microphone
+                            .update(cx, |data, cx| data.toggle_mute(cx));
+                    }
+                    ModuleAction::Adjust(Module::Microphone, change) => {
+                        targets
+                            .microphone
+                            .update(cx, |data, cx| data.change_volume(change, cx));
+                    }
+                    ModuleAction::Adjust(Module::Volume, change) => {
                         targets
                             .volume
-                            .update(cx, |data, cx| data.change_volume(steps, cx));
+                            .update(cx, |data, cx| data.change_volume(change, cx));
                     }
                     ModuleAction::Click(Module::Caffeine) => {
                         targets
@@ -180,11 +253,11 @@ impl Shell {
                             .brightness
                             .update(cx, |data, cx| data.cycle_brightness(changed, cx));
                     }
-                    ModuleAction::Adjust(Module::Brightness, steps) => {
+                    ModuleAction::Adjust(Module::Brightness, change) => {
                         let changed = brightness_changed.clone();
                         targets
                             .brightness
-                            .update(cx, |data, cx| data.change_brightness(steps, changed, cx));
+                            .update(cx, |data, cx| data.change_brightness(change, changed, cx));
                     }
                     ModuleAction::ToggleLauncher(window) => {
                         let _ =
@@ -197,6 +270,8 @@ impl Shell {
         Self {
             sources,
             bars: Vec::new(),
+            popup: None,
+            level_popup: None,
             bar_displays: Vec::new(),
             visible: true,
             dropdown: false,
@@ -208,7 +283,36 @@ impl Shell {
     }
 
     pub fn command(&mut self, command: Command, cx: &mut Context<Self>) {
+        // niri consumes bound chords before they reach the popup's key listener.
+        if matches!(
+            command,
+            Command::Activate(_)
+                | Command::Adjust(..)
+                | Command::ToggleLauncher(_)
+                | Command::ToggleDoNotDisturb
+        ) && let Some(handle) = self.popup
+        {
+            let _ = handle.update(cx, |popup, _, cx| {
+                popup.mod_tap = false;
+                if matches!(
+                    command,
+                    Command::Activate(Module::PowerProfile) | Command::ToggleDoNotDisturb
+                ) {
+                    popup.center_on_shortcut(cx);
+                }
+            });
+        }
         match command {
+            Command::SetPopupVisible(visible) => self.set_popup_visible(visible, cx),
+            Command::DismissPopup(reply) => {
+                if let Some(handle) = self.popup.take() {
+                    let _ = handle.update(cx, Popup::dismiss);
+                }
+                if let Some(handle) = self.level_popup.take() {
+                    let _ = handle.update(cx, Popup::dismiss);
+                }
+                let _ = reply.send(());
+            }
             Command::ToggleBar => {
                 self.peek_timers.clear();
                 self.visible = !self.visible;
@@ -217,6 +321,18 @@ impl Shell {
                         bar.set_visible(self.visible, window, cx);
                     });
                 }
+            }
+            Command::ToggleLauncher(mode) if self.bars.is_empty() => {
+                self.open_view(View::Search(mode.unwrap_or(Mode::Auto)), cx)
+            }
+            Command::Activate(Module::Battery) if self.bars.is_empty() => {
+                self.open_view(View::Performance, cx)
+            }
+            Command::Activate(Module::Clock) if self.bars.is_empty() => {
+                self.open_view(View::Clock, cx)
+            }
+            Command::Activate(Module::Notifications) if self.bars.is_empty() => {
+                self.open_view(View::Notifications, cx)
             }
             Command::ToggleLauncher(mode) => self.on_focused_bar(cx, move |shell, bar, cx| {
                 shell.toggle_launcher(bar.into(), mode, cx);
@@ -242,7 +358,16 @@ impl Shell {
             Command::ToggleWifi => self.act(ModuleAction::ToggleWifi, Module::Wifi, cx),
             Command::Activate(module) => self.act(ModuleAction::Click(module), module, cx),
             Command::Adjust(module, steps) => {
-                self.act(ModuleAction::Adjust(module, steps), module, cx)
+                self.act(
+                    ModuleAction::Adjust(module, Adjustment::Steps(steps)),
+                    module,
+                    cx,
+                );
+                // The queued adjustment hasn't changed the target yet. Only
+                // bounce when the key was pressed at an existing endpoint.
+                for handle in [self.popup, self.level_popup].into_iter().flatten() {
+                    let _ = handle.update(cx, |popup, _, cx| popup.bump_limit(module, steps, cx));
+                }
             }
         }
     }
@@ -266,6 +391,30 @@ impl Shell {
     /// module shows itself, with its dropdown.
     fn act(&mut self, action: ModuleAction, module: Module, cx: &mut Context<Self>) {
         let _ = self.actions.unbounded_send(action);
+        if self.bars.is_empty()
+            && matches!(
+                module,
+                Module::Volume | Module::Microphone | Module::Brightness
+            )
+        {
+            // The dashboard already displays both levels. Don't cover it or its search field.
+            if self
+                .popup
+                .is_some_and(|handle| handle.read(cx).is_ok_and(Popup::is_open))
+            {
+                return;
+            }
+            if let Some(handle) = self.level_popup
+                && handle.read(cx).is_ok_and(Popup::is_open)
+                && handle
+                    .update(cx, |popup, window, cx| popup.show_level(module, window, cx))
+                    .is_ok()
+            {
+                return;
+            }
+            self.level_popup = self.create_popup(View::Level(module), cx);
+            return;
+        }
         if module != Module::Notifications {
             self.peek(module, cx);
         }
@@ -358,6 +507,137 @@ impl Shell {
             });
         });
         self.peek_timers.push((module, timer));
+    }
+
+    fn set_popup_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if let Some(handle) = self.popup
+            && let Ok(popup) = handle.read(cx)
+            && popup.is_open()
+        {
+            if visible {
+                let _ = handle.update(cx, |popup, _, _| popup.mod_tap = true);
+            } else if !popup.sticky() || popup.mod_tap {
+                let _ = handle.update(cx, Popup::dismiss);
+                self.popup = None;
+            }
+            return;
+        }
+        if visible && self.bars.is_empty() {
+            self.open_view(View::Dashboard, cx);
+        }
+    }
+
+    fn open_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if let Some(handle) = self.popup
+            && handle.read(cx).is_ok_and(Popup::is_open)
+        {
+            let _ = handle.update(cx, |popup, window, cx| popup.shortcut(view, window, cx));
+            return;
+        }
+        if let Some(handle) = self.level_popup.take() {
+            let _ = handle.update(cx, Popup::dismiss);
+        }
+        self.popup = self.create_popup(view, cx);
+    }
+
+    fn create_popup(&self, view: View, cx: &mut Context<Self>) -> Option<WindowHandle<Popup>> {
+        let level = matches!(view, View::Level(_));
+        let mut backdrops = Vec::new();
+        if !level {
+            for display in cx.displays() {
+                let shell = cx.weak_entity();
+                let options = WindowOptions {
+                    display_id: Some(display.id()),
+                    focus: false,
+                    titlebar: None,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    // A nonzero initial viewport until the all-edge layer is configured.
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1.), px(1.)),
+                    ))),
+                    kind: WindowKind::LayerShell(LayerShellOptions {
+                        namespace: "myshell-backdrop".into(),
+                        layer: Layer::Overlay,
+                        anchor: Anchor::all(),
+                        exclusive_zone: Some(px(-1.)),
+                        keyboard_interactivity: KeyboardInteractivity::None,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                match cx.open_window(options, |_, cx| {
+                    cx.new(|cx| {
+                        let now = std::time::Instant::now();
+                        let mut dim = crate::reveal::Tween::new(
+                            if cx.reduce_motion() { 0.2 } else { 0. },
+                            now,
+                        )
+                        .with_duration(crate::popup::REVEAL_DURATION);
+                        dim.set(0.2, now);
+                        Backdrop { shell, dim }
+                    })
+                }) {
+                    Ok(handle) => backdrops.push(handle),
+                    Err(error) => eprintln!("opening popup backdrop: {error}"),
+                }
+            }
+        }
+        let options = WindowOptions {
+            titlebar: None,
+            focus: false,
+            // The reveal normally runs without keyboard focus.
+            inactive_frame_interval: None,
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                view.surface_size(),
+            ))),
+            app_id: Some("myshell".into()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "myshell-popup".into(),
+                layer: Layer::Overlay,
+                anchor: if level {
+                    Anchor::empty()
+                } else {
+                    Anchor::BOTTOM
+                },
+                exclusive_zone: Some(px(-1.)),
+                keyboard_interactivity: KeyboardInteractivity::None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sources = self.sources.clone();
+        let actions = self.actions.clone();
+        match cx.open_window(options, |window, cx| {
+            cx.new(|cx| {
+                let mut popup = Popup::new(sources, actions, window, cx);
+                popup.backdrops = std::mem::take(&mut backdrops);
+                cx.on_release(|popup: &mut Popup, cx| {
+                    for handle in popup.backdrops.drain(..) {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                })
+                .detach();
+                // GPUI draws once before open_window returns. Set the initial view first.
+                match view {
+                    View::Dashboard => popup.mod_tap = true,
+                    View::Level(module) => popup.show_level(module, window, cx),
+                    _ => popup.shortcut(view, window, cx),
+                }
+                popup
+            })
+        }) {
+            Ok(window) => Some(window),
+            Err(error) => {
+                for handle in backdrops {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                eprintln!("opening popup: {error}");
+                None
+            }
+        }
     }
 
     pub fn show_bars(&mut self, cx: &mut Context<Self>) {

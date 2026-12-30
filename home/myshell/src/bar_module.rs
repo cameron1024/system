@@ -19,6 +19,7 @@ pub enum Module {
     Memory,
     Disk,
     Volume,
+    Microphone,
     Wifi,
     Caffeine,
     Brightness,
@@ -27,7 +28,7 @@ pub enum Module {
 }
 
 impl Module {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Notifications,
         Self::Caffeine,
         Self::Clock,
@@ -36,6 +37,7 @@ impl Module {
         Self::Memory,
         Self::Disk,
         Self::Volume,
+        Self::Microphone,
         Self::Wifi,
         Self::Brightness,
         Self::Battery,
@@ -50,6 +52,7 @@ impl Module {
             Self::Memory => "memory",
             Self::Disk => "disk",
             Self::Volume => "volume",
+            Self::Microphone => "microphone",
             Self::Wifi => "wifi",
             Self::Caffeine => "caffeine",
             Self::Notifications => "notifications",

@@ -57,6 +57,7 @@ use crate::bar_module::bar_module;
 use crate::battery_indicator::BatteryIndicator;
 use crate::blur::Blur;
 use crate::collapse::collapse;
+use crate::data_source::Adjustment;
 use crate::data_source::Data;
 use crate::data_source::DataSource;
 use crate::data_source::tray::TrayItem;
@@ -344,7 +345,7 @@ struct Toast {
 pub enum ModuleAction {
     Click(Module),
     ToggleWifi,
-    Adjust(Module, i32),
+    Adjust(Module, Adjustment),
     Notifications(NotificationAction),
     /// On the bar in this window.
     ToggleLauncher(gpui::AnyWindowHandle),
@@ -1698,7 +1699,7 @@ impl Bar {
             if steps != 0 {
                 let _ = this
                     .actions
-                    .unbounded_send(ModuleAction::Adjust(module, steps));
+                    .unbounded_send(ModuleAction::Adjust(module, Adjustment::Steps(steps)));
             }
             cx.stop_propagation();
         }))
@@ -1707,7 +1708,7 @@ impl Bar {
 
 /// The bell's icon outside do not disturb (which swipes to its own), its colour, and unread
 /// count (if shown). Do not disturb hides the count, and greys it out.
-fn bell(notifications: &Notifications) -> (Icon, Rgba, Option<usize>) {
+pub(crate) fn bell(notifications: &Notifications) -> (Icon, Rgba, Option<usize>) {
     let unread = notifications.unread();
     let icon = if unread > 0 {
         Icon::BellDot
@@ -1719,6 +1720,37 @@ fn bell(notifications: &Notifications) -> (Icon, Rgba, Option<usize>) {
         (false, 0) => (icon, theme::NOTIFICATION_ACCENT, None),
         (false, unread) => (icon, theme::NOTIFICATION_ACCENT, Some(unread)),
     }
+}
+
+/// Swipe between the normal and quiet icons without changing the button's width.
+fn bell_modes(normal: impl IntoElement, color: Rgba, quiet: bool, t: f32) -> Div {
+    const LINE: f32 = 1.25;
+    let (normal_y, quiet_y) = if quiet {
+        (-t * LINE, (1. - t) * LINE)
+    } else {
+        (t * LINE, -(1. - t) * LINE)
+    };
+    let layer = |icon: AnyElement, y: f32| {
+        div()
+            .absolute()
+            .left_0()
+            .top(rems(y))
+            .h(rems(LINE))
+            .flex()
+            .items_center()
+            .child(icon)
+    };
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(rems(1.))
+        .h(rems(LINE))
+        .overflow_hidden()
+        .child(layer(normal.into_any_element(), normal_y))
+        .child(layer(
+            static_icon(Icon::BellOff, color).into_any_element(),
+            quiet_y,
+        ))
 }
 
 impl Bar {
@@ -1776,7 +1808,7 @@ impl Bar {
             let text = self.bell_count_text.clone();
             let run = gpui::TextRun {
                 len: text.len(),
-                font: gpui::font("Josefin Sans"),
+                font: gpui::font(theme::FONT),
                 color: color.into(),
                 background_color: None,
                 underline: None,
@@ -1790,35 +1822,12 @@ impl Bar {
                 .opacity(count_shown.clamp(0., 1.))
                 .child(div().pl_1().whitespace_nowrap().child(text))
         });
-        // Swipe only the icons, keeping the main module's width independent of expansion.
-        const LINE: f32 = 1.25;
-        let t = self.bell_mode.value(now);
-        let (normal_y, quiet_y) = if notifications.do_not_disturb {
-            (-t * LINE, (1. - t) * LINE)
-        } else {
-            (t * LINE, -(1. - t) * LINE)
-        };
-        let layer = |icon: AnyElement, y: f32| {
-            div()
-                .absolute()
-                .left_0()
-                .top(rems(y))
-                .h(rems(LINE))
-                .flex()
-                .items_center()
-                .child(icon)
-        };
-        let modes = div()
-            .relative()
-            .flex_shrink_0()
-            .w(rems(1.))
-            .h(rems(LINE))
-            .overflow_hidden()
-            .child(layer(self.bell_icon.clone().into_any_element(), normal_y))
-            .child(layer(
-                static_icon(Icon::BellOff, color).into_any_element(),
-                quiet_y,
-            ));
+        let modes = bell_modes(
+            self.bell_icon.clone(),
+            color,
+            notifications.do_not_disturb,
+            self.bell_mode.value(now),
+        );
         let bell = div()
             .flex()
             .items_center()
@@ -3452,7 +3461,7 @@ impl Render for Bar {
             .gap_2()
             .px(px(EDGE_MARGIN))
             .text_color(theme::FOREGROUND)
-            .font_family("Josefin Sans")
+            .font_family(theme::FONT)
             // Rem-based, so `scaled` can scale it.
             .text_size(rems(1.))
             .child(side().child(left))
@@ -3572,7 +3581,7 @@ impl Render for Bar {
             .child(content)
             .children(toast)
             // Everything, including the toasts outside the content row, uses the bar's font.
-            .font_family("Josefin Sans")
+            .font_family(theme::FONT)
             .into_any_element()
     }
 }
@@ -3609,7 +3618,7 @@ fn toast_bounds(width: Pixels, rows: f32) -> Bounds<Pixels> {
 }
 
 /// A rounded rectangle as 1px rows, for the blur region.
-fn rounded_rows(bounds: Bounds<Pixels>, radius: f32) -> Vec<crate::blur::Rect> {
+pub(crate) fn rounded_rows(bounds: Bounds<Pixels>, radius: f32) -> Vec<crate::blur::Rect> {
     let [x, y, width, height] = [
         bounds.origin.x,
         bounds.origin.y,

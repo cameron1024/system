@@ -3,7 +3,14 @@
   keymaps = [
     {
       key = "<leader>q";
-      action = "<cmd>x<cr>";
+      mode = ["n" "x"];
+      options.desc = "Clear multicursors";
+      action.__raw = ''
+        function()
+          local ns = vim.api.nvim_create_namespace("nvim.multicursor")
+          vim.api.nvim_buf_clear_namespace(0, ns, 0, -1)
+        end
+      '';
     }
     {
       key = "<leader>w";

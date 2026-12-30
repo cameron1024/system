@@ -4,6 +4,8 @@
 
 use gpui::Rgba;
 
+pub const FONT: &str = "Fira Code";
+
 const fn rgb(hex: u32) -> Rgba {
     Rgba {
         r: ((hex >> 16) & 0xff) as f32 / 255.,

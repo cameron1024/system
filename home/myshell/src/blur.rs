@@ -2,16 +2,9 @@
 //! GPUI's libwayland connection (as a foreign display) with a private event queue, so requests
 //! are ordered before GPUI's next commit of the surface, which applies them.
 
-use raw_window_handle::HasDisplayHandle;
-use raw_window_handle::HasWindowHandle;
-use raw_window_handle::RawDisplayHandle;
-use raw_window_handle::RawWindowHandle;
-use wayland_backend::client::Backend;
-use wayland_backend::client::ObjectId;
 use wayland_client::Connection;
 use wayland_client::Dispatch;
 use wayland_client::EventQueue;
-use wayland_client::Proxy;
 use wayland_client::QueueHandle;
 use wayland_client::delegate_noop;
 use wayland_client::globals::GlobalListContents;
@@ -19,7 +12,6 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_region::WlRegion;
 use wayland_client::protocol::wl_registry;
-use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 
@@ -56,23 +48,7 @@ pub struct Blur {
 impl Blur {
     /// None if the compositor doesn't support background effects.
     pub fn new(window: &gpui::Window) -> Option<Self> {
-        let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
-            return None;
-        };
-        // Window has an inherent `window_handle` (GPUI's own handle type), so name the trait.
-        let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::Wayland(surface) = handle.as_raw() else {
-            return None;
-        };
-        // SAFETY: both are GPUI's live display and surface. The display outlives every window,
-        // and this object is owned by the surface's window, so it can't outlive the surface.
-        let connection = Connection::from_backend(unsafe {
-            Backend::from_foreign_display(display.display.as_ptr().cast())
-        });
-        let surface =
-            unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast()) }
-                .ok()?;
-        let surface = WlSurface::from_id(&connection, surface).ok()?;
+        let (connection, surface) = crate::wayland::surface(window)?;
         let (globals, queue) = registry_queue_init::<State>(&connection).ok()?;
         let qh = queue.handle();
         let compositor: WlCompositor = globals.bind(&qh, 1..=1, ()).ok()?;

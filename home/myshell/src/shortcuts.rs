@@ -7,6 +7,8 @@ use crate::launcher::Mode;
 
 #[derive(Debug)]
 pub enum Command {
+    SetPopupVisible(bool),
+    DismissPopup(oneshot::Sender<()>),
     ToggleBar,
     /// Toggles the launcher, or (if given a mode and open in another) switches to that mode.
     ToggleLauncher(Option<Mode>),
@@ -25,6 +27,18 @@ struct Shortcuts {
 
 #[zbus::interface(name = "org.myshell.Shell")]
 impl Shortcuts {
+    fn set_popup_visible(&self, visible: bool) -> zbus::fdo::Result<()> {
+        self.send(Command::SetPopupVisible(visible))
+    }
+
+    /// Desktop shortcuts dismiss the popup even when part of a Mod chord.
+    async fn dismiss_popup(&self) -> zbus::fdo::Result<()> {
+        let (reply, done) = oneshot::channel();
+        self.send(Command::DismissPopup(reply))?;
+        done.await
+            .map_err(|_| zbus::fdo::Error::Failed("cancelled".into()))
+    }
+
     fn toggle_bar(&self) -> zbus::fdo::Result<()> {
         self.send(Command::ToggleBar)
     }

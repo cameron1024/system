@@ -17,19 +17,34 @@ use super::DataSource;
 use super::Result;
 use crate::command::command;
 
-pub struct Volume;
+pub struct Audio<const INPUT: bool>;
+pub type Volume = Audio<false>;
+pub type Microphone = Audio<true>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VolumeState {
     pub percent: u32,
     pub muted: bool,
     pub output: String,
     pub output_name: String,
+    pub devices: Vec<Device>,
+    pub recording: bool,
 }
 
-impl Data<Volume> {
+impl<const INPUT: bool> Data<Audio<INPUT>> {
     pub fn toggle_mute(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some(mut target) = self.state.target.clone() else {
+        let Some(mut target) = self
+            .state
+            .target
+            .clone()
+            .filter(|v| !v.output_name.is_empty())
+        else {
             return;
         };
         target.muted = !target.muted;
@@ -39,7 +54,11 @@ impl Data<Volume> {
                 command(
                     "pactl",
                     &[
-                        "set-sink-mute",
+                        if INPUT {
+                            "set-source-mute"
+                        } else {
+                            "set-sink-mute"
+                        },
                         &target.output_name,
                         if target.muted { "1" } else { "0" },
                     ],
@@ -51,21 +70,31 @@ impl Data<Volume> {
         );
     }
 
-    pub fn change_volume(&mut self, steps: i32, cx: &mut gpui::Context<Self>) {
-        let Some(mut target) = self.state.target.clone() else {
+    pub fn change_volume(&mut self, change: super::Adjustment, cx: &mut gpui::Context<Self>) {
+        let Some(mut target) = self
+            .state
+            .target
+            .clone()
+            .filter(|v| !v.output_name.is_empty())
+        else {
             return;
         };
-        target.percent = target
-            .percent
-            .saturating_add_signed(steps.saturating_mul(5))
-            .min(100);
+        let percent = change.apply(target.percent);
+        if percent == target.percent {
+            return;
+        }
+        target.percent = percent;
         self.request(
             target.clone(),
             async move {
                 command(
                     "pactl",
                     &[
-                        "set-sink-volume",
+                        if INPUT {
+                            "set-source-volume"
+                        } else {
+                            "set-sink-volume"
+                        },
                         &target.output_name,
                         &format!("{}%", target.percent),
                     ],
@@ -78,7 +107,7 @@ impl Data<Volume> {
     }
 }
 
-impl DataSource for Volume {
+impl<const INPUT: bool> DataSource for Audio<INPUT> {
     type Value = VolumeState;
 
     fn reconcile_target(target: &mut Self::Value, known: &Self::Value) -> bool {
@@ -86,6 +115,8 @@ impl DataSource for Volume {
             return false;
         }
         target.output.clone_from(&known.output);
+        target.devices.clone_from(&known.devices);
+        target.recording = known.recording;
         true
     }
 
@@ -94,7 +125,7 @@ impl DataSource for Volume {
             loop {
                 match subscribe().await {
                     Ok((mut child, mut events)) => {
-                        yield query().await;
+                        yield query(INPUT).await;
                         let mut line = String::new();
                         loop {
                             line.clear();
@@ -102,8 +133,8 @@ impl DataSource for Volume {
                                 yield Err(error);
                                 break;
                             }
-                            if affects_volume(&line) {
-                                yield query().await;
+                            if affects_volume(&line, INPUT) {
+                                yield query(INPUT).await;
                             }
                         }
                     }
@@ -196,25 +227,63 @@ async fn output(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-async fn query() -> Result<VolumeState> {
-    let default = output(&["get-default-sink"]).await?;
-    let sinks = output(&["--format=json", "list", "sinks"]).await?;
+async fn query(input: bool) -> Result<VolumeState> {
+    let default = output(&[if input {
+        "get-default-source"
+    } else {
+        "get-default-sink"
+    }])
+    .await?;
+    let devices = output(&[
+        "--format=json",
+        "list",
+        if input { "sources" } else { "sinks" },
+    ])
+    .await?;
     // A concurrent default change generates a server event, prompting another snapshot.
-    Ok(parse_sink(default.trim(), &sinks)?)
+    Ok(parse_devices(default.trim(), &devices, input)?)
 }
 
-fn parse_sink(default: &str, output: &str) -> io::Result<VolumeState> {
-    let invalid = || io::Error::other("invalid pactl sink data or missing default sink");
-    let sinks: serde_json::Value = serde_json::from_str(output)
+fn parse_devices(default: &str, output: &str, input: bool) -> io::Result<VolumeState> {
+    let invalid = || io::Error::other("invalid pactl data or missing default device");
+    let list: serde_json::Value = serde_json::from_str(output)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let sink = sinks
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .find(|sink| sink["name"].as_str() == Some(default))
-        .ok_or_else(invalid)?;
-    let muted = sink["mute"].as_bool().ok_or_else(invalid)?;
-    let channels = sink["volume"].as_object().ok_or_else(invalid)?;
+    let mut devices = Vec::new();
+    let mut recording = false;
+    let mut selected = None;
+    for device in list.as_array().ok_or_else(invalid)? {
+        let name = device["name"].as_str().ok_or_else(invalid)?;
+        // PipeWire also exposes the playback mix as a PulseAudio source.
+        if input
+            && (name.ends_with(".monitor") || device["properties"]["device.class"] == "monitor")
+        {
+            continue;
+        }
+        recording |= input && device["state"] == "RUNNING";
+        let description = device["description"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(name);
+        if name == default {
+            selected = Some((device, description));
+        }
+        devices.push(Device {
+            name: name.into(),
+            description: description.into(),
+        });
+    }
+    let Some((device, description)) = selected else {
+        if input {
+            return Ok(VolumeState {
+                devices,
+                recording,
+                ..Default::default()
+            });
+        }
+        return Err(invalid());
+    };
+    let muted = device["mute"].as_bool().ok_or_else(invalid)?;
+    let channels = device["volume"].as_object().ok_or_else(invalid)?;
     // PulseAudio's normal volume is 65536. Round just like pactl's text output,
     // using the loudest channel and preserving amplification above 100%.
     let mut loudest = None;
@@ -231,23 +300,30 @@ fn parse_sink(default: &str, output: &str) -> io::Result<VolumeState> {
         percent: loudest.ok_or_else(invalid)?,
         muted,
         output_name: default.to_owned(),
-        output: sink["description"]
-            .as_str()
-            .filter(|description| !description.trim().is_empty())
-            .unwrap_or(default)
-            .to_owned(),
+        output: description.to_owned(),
+        devices,
+        recording,
     })
 }
 
-fn affects_volume(event: &str) -> bool {
-    event.split_once(" on ").is_some_and(|(_, object)| {
-        matches!(object.split_whitespace().next(), Some("sink" | "server"))
-    })
+fn affects_volume(event: &str, input: bool) -> bool {
+    event
+        .split_once(" on ")
+        .is_some_and(|(_, object)| match object.split_whitespace().next() {
+            Some("server") => true,
+            Some("source" | "source-output") => input,
+            Some("sink") => !input,
+            _ => false,
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_sink(default: &str, output: &str) -> io::Result<VolumeState> {
+        parse_devices(default, output, false)
+    }
 
     #[test]
     fn selects_default_sink_with_coherent_state() {
@@ -257,24 +333,18 @@ mod tests {
             {"name":"headphones","description":"USB headphones","mute":true,
              "volume":{"mono":{"value":0}}}
         ]"#;
-        assert_eq!(
-            parse_sink("speakers", sinks).unwrap(),
-            VolumeState {
-                percent: 125,
-                muted: false,
-                output: "Desk speakers".into(),
-                output_name: "speakers".into()
-            }
-        );
-        assert_eq!(
-            parse_sink("headphones", sinks).unwrap(),
-            VolumeState {
-                percent: 0,
-                muted: true,
-                output: "USB headphones".into(),
-                output_name: "headphones".into()
-            }
-        );
+        let speakers = parse_sink("speakers", sinks).unwrap();
+        assert_eq!(speakers.devices.len(), 2);
+        assert_eq!(speakers.percent, 125);
+        assert!(!speakers.muted);
+        assert_eq!(speakers.output, "Desk speakers");
+        assert_eq!(speakers.output_name, "speakers");
+        let headphones = parse_sink("headphones", sinks).unwrap();
+        assert_eq!(speakers.devices, headphones.devices);
+        assert_eq!(headphones.percent, 0);
+        assert!(headphones.muted);
+        assert_eq!(headphones.output, "USB headphones");
+        assert_eq!(headphones.output_name, "headphones");
         assert!(parse_sink("missing", sinks).is_err());
     }
 
@@ -284,15 +354,11 @@ mod tests {
             let sinks = format!(
                 r#"[{{"name":"default","mute":false,"volume":{{"mono":{{"value":65535}}}}{description}}}]"#
             );
-            assert_eq!(
-                parse_sink("default", &sinks).unwrap(),
-                VolumeState {
-                    percent: 100,
-                    muted: false,
-                    output: "default".into(),
-                    output_name: "default".into()
-                }
-            );
+            let state = parse_sink("default", &sinks).unwrap();
+            assert_eq!(state.percent, 100);
+            assert!(!state.muted);
+            assert_eq!(state.output, "default");
+            assert_eq!(state.output_name, "default");
         }
     }
 
@@ -321,12 +387,14 @@ mod tests {
             muted: true,
             output: "Old description".into(),
             output_name: "speakers".into(),
+            ..Default::default()
         };
         let known = VolumeState {
             percent: 50,
             muted: false,
             output: "New description".into(),
             output_name: "speakers".into(),
+            ..Default::default()
         };
         assert!(Volume::reconcile_target(&mut target, &known));
         assert_eq!(target.output, known.output);
@@ -348,6 +416,7 @@ mod tests {
             muted: true,
             output: "Shared description".into(),
             output_name: "speakers".into(),
+            ..Default::default()
         };
         let original = target.clone();
         let known = VolumeState {
@@ -360,14 +429,38 @@ mod tests {
 
     #[test]
     fn filters_subscription_events() {
-        assert!(affects_volume("Event 'change' on sink #42\n"));
-        assert!(affects_volume("Event 'change' on server #4294967295\n"));
-        assert!(affects_volume("Event 'remove' on sink #42\n"));
+        assert!(affects_volume("Event 'change' on sink #42\n", false));
+        assert!(affects_volume(
+            "Event 'change' on server #4294967295\n",
+            false
+        ));
+        assert!(affects_volume("Event 'remove' on sink #42\n", false));
+        assert!(affects_volume("Event 'change' on source #42\n", true));
+        assert!(affects_volume("Event 'new' on source-output #42\n", true));
         for object in ["sink-input", "source", "source-output", "client", "card"] {
-            assert!(!affects_volume(&format!(
-                "Event 'change' on {object} #42\n"
-            )));
+            assert!(!affects_volume(
+                &format!("Event 'change' on {object} #42\n"),
+                false
+            ));
         }
-        assert!(!affects_volume(""));
+        assert!(!affects_volume("", false));
+    }
+
+    #[test]
+    fn playback_monitors_are_not_microphones() {
+        let devices = r#"[
+          {"name":"speaker.monitor","state":"RUNNING"},
+          {"name":"loopback","properties":{"device.class":"monitor"},"state":"RUNNING"},
+          {"name":"mic","state":"SUSPENDED","mute":false,"volume":{"mono":{"value":32768}}}
+        ]"#;
+        let state = parse_devices("mic", devices, true).unwrap();
+        assert_eq!(state.devices.len(), 1);
+        assert_eq!(state.percent, 50);
+        assert!(!state.recording);
+        assert!(
+            parse_devices("mic", &devices.replace("SUSPENDED", "RUNNING"), true)
+                .unwrap()
+                .recording
+        );
     }
 }

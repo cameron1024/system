@@ -2,9 +2,12 @@
   pkgs,
   lib,
   config,
+  inputs,
   ...
 }: let
-  myshell = pkgs.nativeRust (pkgs.callPackage ../myshell/package.nix {});
+  myshell = pkgs.callPackage ../myshell/package.nix {
+    craneLib = inputs.crane.mkLib pkgs;
+  };
   # dmenu for the shell's launcher: `printf 'a\nb' | myshell-menu -p Pick`.
   myshell-menu = pkgs.nativeRust (pkgs.rustPlatform.buildRustPackage {
     pname = "myshell-menu";
